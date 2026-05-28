@@ -416,24 +416,35 @@ namespace DrillSergeantAgent
 
             string[] chevron = new string[]
             {
-                @"        /\          ",
-                @"       /  \         ",
-                @"      /====\        ",
-                @"     /======\       ",
-                @"     \======/       ",
-                @"      \====/        ",
-                @"       \  /         ",
-                @"        \/          "
+                @"       /\       ",
+                @"      /  \      ",
+                @"     /    \     ",
+                @"    /======\    ",
+                @"   /========\   ",
+                @"  /==========\  ",
+                @"  \==========/  ",
+                @"   \========/   ",
+                @"    \======/    ",
+                @"     | *** |    ",
+                @"     \====/     ",
+                @"      \  /      ",
+                @"       \/       "
             };
 
-            string[] text = new string[]
+            string[] drill = new string[]
             {
-                @"██████╗ ██████╗ ██╗██╗     ██╗      ███████╗███████╗██████╗  ██████╗ ███████╗ █████╗ ███╗   ██╗████████╗",
-                @"██╔══██╗██╔══██╗██║██║     ██║      ██╔════╝██╔════╝██╔══██╗██╔════╝ ██╔════╝██╔══██╗████╗  ██║╚══██╔══╝",
-                @"██║  ██║██████╔╝██║██║     ██║      ███████╗█████╗  ██████╔╝██║  ███╗█████╗  ███████║██╔██╗ ██║   ██║   ",
-                @"██║  ██║██╔══██╗██║██║     ██║      ╚════██║██╔══╝  ██╔══██╗██║   ██║██╔══╝  ██╔══██║██║╚██╗██║   ██║   ",
-                @"██████╔╝██║  ██║██║███████╗███████╗ ███████║███████╗██║  ██║╚██████╔╝███████╗██║  ██║██║ ╚████║   ██║   ",
-                @"╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝╚══════╝ ╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝   "
+                @" ___  ___  ___ _    _   ",
+                @"|   \| _ \_ _| |  | |  ",
+                @"| |) |   /| || |__| |__",
+                @"|___/|_|_\___|____|____|"
+            };
+
+            string[] sergeant = new string[]
+            {
+                @" ___ ___ ___  ___ ___  _   _ _____ ",
+                @"/ __| __| _ \/ __| __|/_\ | | |_   _|",
+                @"\__ \ _||   / (_ | _|_/ _ \| | | | |  ",
+                @"|___/___|_|_\\___|___/_/ \_\___| |_|  "
             };
 
             Console.WriteLine();
@@ -442,15 +453,25 @@ namespace DrillSergeantAgent
                 Console.ForegroundColor = ConsoleColor.Yellow;
                 Console.Write(chevron[i]);
 
-                if (i < text.Length)
+                if (i >= 0 && i < 4)
                 {
                     Console.ForegroundColor = ConsoleColor.Red;
-                    Console.Write(text[i]);
+                    Console.Write(drill[i]);
                 }
-                else if (i == 6)
+                else if (i >= 5 && i < 9)
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.Write(sergeant[i - 5]);
+                }
+                else if (i == 10)
                 {
                     Console.ForegroundColor = ConsoleColor.DarkCyan;
-                    Console.Write("                      TACTICAL AI AGENT LOOP - VERSION 1.0.0");
+                    Console.Write("     TACTICAL AI AGENT LOOP");
+                }
+                else if (i == 11)
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkCyan;
+                    Console.Write("         VERSION 1.0.0");
                 }
 
                 Console.WriteLine();
