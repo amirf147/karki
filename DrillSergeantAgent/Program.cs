@@ -413,15 +413,48 @@ namespace DrillSergeantAgent
         private static void PrintBanner()
         {
             try { Console.Clear(); } catch { }
-            Console.ForegroundColor = ConsoleColor.DarkRed;
-            Console.WriteLine(@"==========================================================================");
-            Console.WriteLine(@"   ___  ___ ___ _    _      ___ ___ ___  ___ ___  _   _ _____ ");
-            Console.WriteLine(@"  |   \| _ \_ _| |  | |    / __| __| _ \/ __| __|/_\ | | |_   _|");
-            Console.WriteLine(@"  | |) |   /| || |__| |__  \__ \ _||   / (_ | _|_/ _ \| | | | |  ");
-            Console.WriteLine(@"  |___/|_|_\___|____|____| |___/___|_|_\\___|___/_/ \_\___| |_|  ");
-            Console.WriteLine(@"                                                                 ");
-            Console.WriteLine(@"                 TACTICAL AI AGENT LOOP - VERSION 1.0.0");
-            Console.WriteLine(@"==========================================================================");
+
+            string[] chevron = new string[]
+            {
+                @"        /\          ",
+                @"       /  \         ",
+                @"      /====\        ",
+                @"     /======\       ",
+                @"     \======/       ",
+                @"      \====/        ",
+                @"       \  /         ",
+                @"        \/          "
+            };
+
+            string[] text = new string[]
+            {
+                @"██████╗ ██████╗ ██╗██╗     ██╗      ███████╗███████╗██████╗  ██████╗ ███████╗ █████╗ ███╗   ██╗████████╗",
+                @"██╔══██╗██╔══██╗██║██║     ██║      ██╔════╝██╔════╝██╔══██╗██╔════╝ ██╔════╝██╔══██╗████╗  ██║╚══██╔══╝",
+                @"██║  ██║██████╔╝██║██║     ██║      ███████╗█████╗  ██████╔╝██║  ███╗█████╗  ███████║██╔██╗ ██║   ██║   ",
+                @"██║  ██║██╔══██╗██║██║     ██║      ╚════██║██╔══╝  ██╔══██╗██║   ██║██╔══╝  ██╔══██║██║╚██╗██║   ██║   ",
+                @"██████╔╝██║  ██║██║███████╗███████╗ ███████║███████╗██║  ██║╚██████╔╝███████╗██║  ██║██║ ╚████║   ██║   ",
+                @"╚═════╝ ╚═╝  ╚═╝╚═╝╚══════╝╚══════╝ ╚══════╝╚══════╝╚═╝  ╚═╝ ╚═════╝ ╚══════╝╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝   "
+            };
+
+            Console.WriteLine();
+            for (int i = 0; i < chevron.Length; i++)
+            {
+                Console.ForegroundColor = ConsoleColor.Yellow;
+                Console.Write(chevron[i]);
+
+                if (i < text.Length)
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.Write(text[i]);
+                }
+                else if (i == 6)
+                {
+                    Console.ForegroundColor = ConsoleColor.DarkCyan;
+                    Console.Write("                      TACTICAL AI AGENT LOOP - VERSION 1.0.0");
+                }
+
+                Console.WriteLine();
+            }
             Console.ResetColor();
             Console.WriteLine();
         }
