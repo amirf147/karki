@@ -1,86 +1,47 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using DotNetEnv;
+using Azure;
+using Azure.AI.OpenAI;
+using Azure.Identity;
+using OpenAI;
+using OpenAI.Chat;
+using System.ClientModel.Primitives;
 
 namespace DrillSergeantAgent
 {
-    // API Request/Response Schemas for Gemini REST API
-    public class GeminiRequest
-    {
-        public List<Content> contents { get; set; } = new();
-        public SystemInstruction? systemInstruction { get; set; }
-        public List<Tool>? tools { get; set; }
-    }
-
-    public class SystemInstruction
-    {
-        public List<Part> parts { get; set; } = new();
-    }
-
-    public class Content
-    {
-        public string role { get; set; } = string.Empty;
-        public List<Part> parts { get; set; } = new();
-    }
-
-    public class Part
-    {
-        public string? text { get; set; }
-        public FunctionCall? functionCall { get; set; }
-        public FunctionResponse? functionResponse { get; set; }
-    }
-
-    public class FunctionCall
-    {
-        public string name { get; set; } = string.Empty;
-        public JsonElement args { get; set; }
-    }
-
-    public class FunctionResponse
-    {
-        public string name { get; set; } = string.Empty;
-        public object response { get; set; } = new();
-    }
-
-    public class Tool
-    {
-        public List<FunctionDeclaration> functionDeclarations { get; set; } = new();
-    }
-
-    public class FunctionDeclaration
-    {
-        public string name { get; set; } = string.Empty;
-        public string description { get; set; } = string.Empty;
-        public object parameters { get; set; } = new();
-    }
-
     class Program
     {
         private static readonly HttpClient httpClient = new HttpClient();
-        private static string geminiApiKey = string.Empty;
+        private static string azureOpenAIEndpoint = string.Empty;
+        private static string azureOpenAIDeployment = string.Empty;
         private static string mcpApiKey = string.Empty;
         private static string mcpUrl = string.Empty;
         private static string systemPrompt = string.Empty;
+        
+        private static ChatClient? chatClient;
+        private static List<ChatTool> tools = new();
 
         static async Task Main(string[] args)
         {
-            // 1. Initialize environment & settings
             Env.Load();
-            geminiApiKey = Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? "";
+            azureOpenAIEndpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT") ?? "";
+            azureOpenAIDeployment = Environment.GetEnvironmentVariable("AZURE_OPENAI_DEPLOYMENT") ?? "";
             mcpApiKey = Environment.GetEnvironmentVariable("MCP_API_KEY") ?? "";
             mcpUrl = Environment.GetEnvironmentVariable("MCP_URL") ?? "";
 
-            if (string.IsNullOrEmpty(geminiApiKey))
+            if (string.IsNullOrEmpty(azureOpenAIEndpoint))
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("ERROR: GEMINI_API_KEY not found in .env file.");
-                Console.ResetColor();
-                return;
+                azureOpenAIEndpoint = "https://drill-sergeant-resource.services.ai.azure.com/openai/v1";
+            }
+            if (string.IsNullOrEmpty(azureOpenAIDeployment))
+            {
+                azureOpenAIDeployment = "gpt-4.1-nano";
             }
 
             if (string.IsNullOrEmpty(mcpApiKey) || string.IsNullOrEmpty(mcpUrl))
@@ -95,7 +56,6 @@ namespace DrillSergeantAgent
             string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "system_prompt.txt");
             if (!File.Exists(promptPath))
             {
-                // Fallback to local source path if running via dotnet run from project dir
                 promptPath = Path.Combine(Directory.GetCurrentDirectory(), "prompts", "system_prompt.txt");
             }
 
@@ -111,6 +71,53 @@ namespace DrillSergeantAgent
                 systemPrompt = "You are an elite military-style Drill Sergeant. Call tool 'Gemini-TTS-Engine' when speaking.";
             }
 
+            // Initialize ChatClient using token credentials
+            try
+            {
+                #pragma warning disable OPENAI001
+                BearerTokenPolicy tokenPolicy = new(
+                    new DefaultAzureCredential(),
+                    "https://ai.azure.com/.default");
+
+                chatClient = new ChatClient(
+                    authenticationPolicy: tokenPolicy,
+                    model: azureOpenAIDeployment,
+                    options: new OpenAIClientOptions()
+                    {
+                        Endpoint = new Uri(azureOpenAIEndpoint),
+                    });
+
+                tools.Add(ChatTool.CreateFunctionTool(
+                    functionName: "Gemini-TTS-Engine",
+                    functionDescription: "Generates high-intensity spoken audio briefs via Gemini's Sadachbia voice model.",
+                    functionParameters: BinaryData.FromObjectAsJson(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            transcript = new
+                            {
+                                type = "string",
+                                description = "The raw text the drill sergeant needs to speak, containing inline style notes inside brackets like [shouting] or [pause]."
+                            },
+                            styleNote = new
+                            {
+                                type = "string",
+                                description = "Overarching notes on pacing, accent, and delivery (e.g. 'Aggressive Texas drawl, fast pacing')."
+                            }
+                        },
+                        required = new[] { "transcript", "styleNote" }
+                    })
+                ));
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"[SYSTEM ERROR] Failed to initialize Azure OpenAI: {ex.Message}");
+                Console.ResetColor();
+                return;
+            }
+
             // 3. Print Banner
             PrintBanner();
 
@@ -124,20 +131,22 @@ namespace DrillSergeantAgent
                 Console.WriteLine("[SYSTEM] Non-interactive mode activated.");
                 Console.WriteLine();
 
-                List<Content> history = new List<Content>();
-                history.Add(new Content
+                List<ChatMessage> nonInteractiveHistory = new List<ChatMessage>
                 {
-                    role = "user",
-                    parts = new List<Part> { new Part { text = prompt } }
-                });
+                    new SystemChatMessage(systemPrompt),
+                    new UserChatMessage(prompt)
+                };
 
-                await RunAgentLoop(history);
+                await RunAgentLoop(nonInteractiveHistory);
                 return;
             }
 
             // 5. Interactive Conversation loop
-            List<Content> conversationHistory = new List<Content>();
-            
+            List<ChatMessage> conversationHistory = new List<ChatMessage>
+            {
+                new SystemChatMessage(systemPrompt)
+            };
+
             // Print status
             Console.ForegroundColor = ConsoleColor.Green;
             Console.WriteLine($"[SYSTEM] Handshake Key Loaded: {mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length))}...");
@@ -149,11 +158,7 @@ namespace DrillSergeantAgent
             TypeWrite("DRILL SERGEANT: Stand at attention! Introduce yourself and state your task status. Now!\n\n", ConsoleColor.Red);
 
             // Add initial welcome state to history to lock role context
-            conversationHistory.Add(new Content
-            {
-                role = "model",
-                parts = new List<Part> { new Part { text = "Stand at attention! Introduce yourself and state your task status. Now!" } }
-            });
+            conversationHistory.Add(new AssistantChatMessage("Stand at attention! Introduce yourself and state your task status. Now!"));
 
             while (true)
             {
@@ -170,243 +175,161 @@ namespace DrillSergeantAgent
                     break;
                 }
 
-                // Add user statement to history
-                conversationHistory.Add(new Content
-                {
-                    role = "user",
-                    parts = new List<Part> { new Part { text = userInput } }
-                });
+                conversationHistory.Add(new UserChatMessage(userInput));
 
                 await RunAgentLoop(conversationHistory);
             }
         }
 
-        private static async Task RunAgentLoop(List<Content> history)
+        private static async Task RunAgentLoop(List<ChatMessage> history)
         {
             Console.ForegroundColor = ConsoleColor.Yellow;
             Console.WriteLine("[SYSTEM] Processing tactical request...");
             Console.ResetColor();
 
+            var options = new ChatCompletionOptions();
+            foreach (var tool in tools)
+            {
+                options.Tools.Add(tool);
+            }
+
             while (true)
             {
-                // Construct Gemini API Request
-                var requestPayload = new GeminiRequest
-                {
-                    contents = history,
-                    systemInstruction = new SystemInstruction
-                    {
-                        parts = new List<Part> { new Part { text = systemPrompt } }
-                    },
-                    tools = new List<Tool>
-                    {
-                        new Tool
-                        {
-                            functionDeclarations = new List<FunctionDeclaration>
-                            {
-                                new FunctionDeclaration
-                                {
-                                    name = "Gemini-TTS-Engine",
-                                    description = "Generates high-intensity spoken audio briefs via Gemini's Sadachbia voice model.",
-                                    parameters = new
-                                    {
-                                        type = "OBJECT",
-                                        properties = new
-                                        {
-                                            transcript = new
-                                            {
-                                                type = "STRING",
-                                                description = "The raw text the drill sergeant needs to speak, containing inline style notes inside brackets like [shouting] or [pause]."
-                                            },
-                                            styleNote = new
-                                            {
-                                                type = "STRING",
-                                                description = "Overarching notes on pacing, accent, and delivery (e.g. 'Aggressive Texas drawl, fast pacing')."
-                                            }
-                                        },
-                                        required = new[] { "transcript", "styleNote" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                };
-
-                string jsonPayload = JsonSerializer.Serialize(requestPayload);
-                string geminiUrl = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={geminiApiKey}";
-
-                HttpResponseMessage response;
+                ChatCompletion response;
                 try
                 {
-                    var content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
-                    response = await httpClient.PostAsync(geminiUrl, content);
+                    var responseResult = await chatClient!.CompleteChatAsync(history, options);
+                    response = responseResult.Value;
                 }
                 catch (Exception ex)
                 {
                     Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine($"[SYSTEM ERROR] Failed to connect to Gemini API: {ex.Message}");
+                    Console.WriteLine($"[SYSTEM ERROR] Failed to get response from Azure AI: {ex.Message}");
                     Console.ResetColor();
                     return;
                 }
 
-                if (!response.IsSuccessStatusCode)
+                if (response.ToolCalls.Count == 0)
                 {
-                    string errorDetails = await response.Content.ReadAsStringAsync();
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine($"[SYSTEM ERROR] Gemini API returned error: {response.StatusCode}\n{errorDetails}");
-                    Console.ResetColor();
-                    return;
+                    if (response.Content.Count > 0)
+                    {
+                        var textContent = response.Content[0].Text;
+                        history.Add(new AssistantChatMessage(response));
+                        
+                        Console.WriteLine();
+                        TypeWrite("DRILL SERGEANT: " + textContent + "\n", ConsoleColor.Red);
+                        Console.WriteLine();
+                    }
+                    break;
                 }
 
-                string rawResponse = await response.Content.ReadAsStringAsync();
-                using var doc = JsonDocument.Parse(rawResponse);
+                // Process Tool Calls
+                history.Add(new AssistantChatMessage(response));
                 
-                var candidates = doc.RootElement.GetProperty("candidates");
-                if (candidates.GetArrayLength() == 0)
+                foreach (var toolCall in response.ToolCalls)
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("[SYSTEM ERROR] Gemini API returned no candidate responses.");
-                    Console.ResetColor();
-                    return;
-                }
-
-                var contentNode = candidates[0].GetProperty("content");
-                var partsNode = contentNode.GetProperty("parts");
-
-                List<Part> responseParts = new List<Part>();
-                bool hasToolCall = false;
-                FunctionCall? toolCall = null;
-
-                foreach (var partElement in partsNode.EnumerateArray())
-                {
-                    var part = new Part();
-
-                    if (partElement.TryGetProperty("text", out var textProp))
+                    if (toolCall.FunctionName == "Gemini-TTS-Engine")
                     {
-                        part.text = textProp.GetString();
-                        responseParts.Add(part);
-
-                        // Print Drill Sergeant textual comments
-                        Console.WriteLine();
-                        TypeWrite("DRILL SERGEANT: " + part.text + "\n", ConsoleColor.Red);
-                        Console.WriteLine();
-                    }
-                    else if (partElement.TryGetProperty("functionCall", out var funcProp))
-                    {
-                        hasToolCall = true;
-                        toolCall = new FunctionCall
-                        {
-                            name = funcProp.GetProperty("name").GetString() ?? "",
-                            args = funcProp.GetProperty("args").Clone()
-                        };
-
-                        part.functionCall = toolCall;
-                        responseParts.Add(part);
-                    }
-                }
-
-                // Append model's response (with text or tool call) to history
-                history.Add(new Content
-                {
-                    role = "model",
-                    parts = responseParts
-                });
-
-                if (hasToolCall && toolCall != null)
-                {
-                    // 1. Parse arguments for MCP call
-                    string transcript = toolCall.args.GetProperty("transcript").GetString() ?? "";
-                    string styleNote = toolCall.args.GetProperty("styleNote").GetString() ?? "";
-
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine($"[MCP SYSTEM] Intercepted call to '{toolCall.name}'");
-                    Console.WriteLine($"[MCP SYSTEM] Pacing/Accent Note: \"{styleNote}\"");
-                    Console.WriteLine($"[MCP SYSTEM] Connecting to remote endpoint: {mcpUrl}...");
-                    Console.ResetColor();
-
-                    // 2. Dispatch to MCP Server
-                    var mcpRequestObj = new
-                    {
-                        arguments = new
-                        {
-                            transcript = transcript,
-                            styleNote = styleNote
-                        }
-                    };
-
-                    string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
-                    
-                    HttpResponseMessage mcpResponse;
-                    try
-                    {
-                        var mcpContent = new StringContent(mcpJson, Encoding.UTF8, "application/json");
-                        
-                        using var mcpRequest = new HttpRequestMessage(HttpMethod.Post, mcpUrl);
-                        mcpRequest.Headers.Add("X-API-Key", mcpApiKey);
-                        mcpRequest.Content = mcpContent;
-
-                        mcpResponse = await httpClient.SendAsync(mcpRequest);
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine($"[MCP ERROR] Failed to connect to local MCP server upstream: {ex.Message}");
-                        Console.ResetColor();
-                        return;
-                    }
-
-                    string mcpResult = string.Empty;
-                    if (mcpResponse.IsSuccessStatusCode)
-                    {
-                        string mcpRawBody = await mcpResponse.Content.ReadAsStringAsync();
-                        using var mcpDoc = JsonDocument.Parse(mcpRawBody);
-                        
-                        try
-                        {
-                            mcpResult = mcpDoc.RootElement
-                                .GetProperty("content")[0]
-                                .GetProperty("text")
-                                .GetString() ?? "SUCCESS";
-                        }
-                        catch
-                        {
-                            mcpResult = "SUCCESS: Audio triggered.";
-                        }
+                        var args = JsonDocument.Parse(toolCall.FunctionArguments.ToString());
+                        string transcript = args.RootElement.GetProperty("transcript").GetString() ?? "";
+                        string styleNote = args.RootElement.GetProperty("styleNote").GetString() ?? "";
 
                         Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine($"[MCP SYSTEM] Tool Output: {mcpResult}");
+                        Console.WriteLine($"[MCP SYSTEM] Intercepted call to '{toolCall.FunctionName}'");
+                        Console.WriteLine($"[MCP SYSTEM] Pacing/Accent Note: \"{styleNote}\"");
+                        Console.WriteLine($"[MCP SYSTEM] Connecting to remote endpoint: {mcpUrl}...");
                         Console.ResetColor();
-                    }
-                    else
-                    {
-                        mcpResult = $"ERROR: MCP Server returned code {mcpResponse.StatusCode}";
-                        Console.ForegroundColor = ConsoleColor.Red;
-                        Console.WriteLine($"[MCP ERROR] Handshake failed: {mcpResult}");
-                        Console.ResetColor();
-                    }
 
-                    // 3. Add function response to history and loop back to Gemini
-                    history.Add(new Content
-                    {
-                        role = "function",
-                        parts = new List<Part>
+                        // Dispatch to MCP Server
+                        var mcpRequestObj = new
                         {
-                            new Part
+                            arguments = new
                             {
-                                functionResponse = new FunctionResponse
+                                transcript = transcript,
+                                styleNote = styleNote
+                            }
+                        };
+
+                        string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
+                        HttpResponseMessage mcpResponse;
+                        try
+                        {
+                            var mcpContent = new StringContent(mcpJson, Encoding.UTF8, "application/json");
+
+                            using var mcpRequest = new HttpRequestMessage(HttpMethod.Post, mcpUrl);
+                            mcpRequest.Headers.Add("X-API-Key", mcpApiKey);
+                            mcpRequest.Content = mcpContent;
+
+                            mcpResponse = await httpClient.SendAsync(mcpRequest);
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.ForegroundColor = ConsoleColor.Red;
+                            Console.WriteLine($"[MCP ERROR] Failed to connect to local MCP server upstream: {ex.Message}");
+                            Console.ResetColor();
+                            history.Add(new ToolChatMessage(toolCall.Id, "ERROR: Failed to connect to MCP server."));
+                            continue;
+                        }
+
+                        string mcpResult = string.Empty;
+                        if (mcpResponse.IsSuccessStatusCode)
+                        {
+                            string mcpRawBody = await mcpResponse.Content.ReadAsStringAsync();
+                            using var mcpDoc = JsonDocument.Parse(mcpRawBody);
+
+                            try
+                            {
+                                var contentArray = mcpDoc.RootElement.GetProperty("content");
+                                var sb = new StringBuilder();
+                                foreach (var element in contentArray.EnumerateArray())
                                 {
-                                    name = toolCall.name,
-                                    response = new { output = mcpResult }
+                                    if (element.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "text")
+                                    {
+                                        string text = element.GetProperty("text").GetString() ?? "";
+                                        if (text.StartsWith("[SERVER DIAGNOSTIC LOGS]"))
+                                        {
+                                            Console.ForegroundColor = ConsoleColor.DarkGray;
+                                            Console.WriteLine();
+                                            Console.WriteLine(text);
+                                            Console.WriteLine();
+                                            Console.ResetColor();
+                                        }
+                                        else
+                                        {
+                                            if (sb.Length > 0) sb.Append("\n\n");
+                                            sb.Append(text);
+                                        }
+                                    }
+                                }
+                                mcpResult = sb.ToString();
+                                if (string.IsNullOrEmpty(mcpResult))
+                                {
+                                    mcpResult = "SUCCESS";
                                 }
                             }
+                            catch
+                            {
+                                mcpResult = "SUCCESS: Audio triggered.";
+                            }
+
+                            Console.ForegroundColor = ConsoleColor.Green;
+                            Console.WriteLine($"[MCP SYSTEM] Tool Output: {mcpResult}");
+                            Console.ResetColor();
                         }
-                    });
+                        else
+                        {
+                            mcpResult = $"ERROR: MCP Server returned code {mcpResponse.StatusCode}";
+                            Console.ForegroundColor = ConsoleColor.Red;
+                            Console.WriteLine($"[MCP ERROR] Handshake failed: {mcpResult}");
+                            Console.ResetColor();
+                        }
 
-                    // Loop continues to feed the function output back to Gemini
-                    continue;
+                        history.Add(new ToolChatMessage(toolCall.Id, mcpResult));
+                    }
                 }
-
-                // If no tool call was generated, agent run is complete
-                break;
+                
+                // Loop continues to feed the function output back to the model
+                continue;
             }
         }
 
@@ -414,66 +337,96 @@ namespace DrillSergeantAgent
         {
             try { Console.Clear(); } catch { }
 
-            string[] chevron = new string[]
+            string[] brailleImage = new string[]
             {
-                @"       /\       ",
-                @"      /  \      ",
-                @"     /    \     ",
-                @"    /======\    ",
-                @"   /========\   ",
-                @"  /==========\  ",
-                @"  \==========/  ",
-                @"   \========/   ",
-                @"    \======/    ",
-                @"     | *** |    ",
-                @"     \====/     ",
-                @"      \  /      ",
-                @"       \/       "
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠛⠉⠁⠀⠀⠀⠀⠈⠉⠛⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠋⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⢀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠹⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡟⠀⠀⠀⠀⠀⠀⠀⠀⠰⣤⣄⠆⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠁⠙⠏⠊⠀⠀⠀⠀⠀⠀⠀⠀⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠿⠿⠟⠛⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠛⠻⠿⠿⠿⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣟⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⣻⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣶⣶⣤⣤⣤⣤⣀⣀⡀⠀⣸⣁⣤⠄⠀⠉⠙⠋⠅⠸⠙⠋⠉⠀⠠⢤⣈⣇⠀⢀⣀⣀⣤⣤⣤⣤⣶⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡏⠐⠂⠀⣿⣿⣥⣾⣀⡵⠄⣿⣾⣷⠰⡥⢮⣀⣿⣦⣿⣿⠀⠰⠂⢹⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧⠘⡆⠐⣿⣿⣿⣯⣤⣶⣿⣿⣿⣿⠀⣿⣶⣤⣽⣿⣿⣿⠃⠰⠇⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡆⢠⠀⣿⣿⣿⣿⣿⠏⠰⠿⣿⣿⠶⠄⠹⣿⣿⣿⣿⣿⠀⡄⢰⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣄⠃⢸⣿⣿⣿⠏⣼⣷⣶⣤⣤⣶⣾⣧⠸⣿⣿⣿⡇⠐⣡⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧⠘⣿⣿⣿⢸⡟⠡⠶⠤⠤⠶⠌⢻⡇⣿⣿⣿⠇⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡄⢻⣿⣿⣼⠀⠀⠀⠀⠀⠀⠀⠀⣷⣿⣿⡟⢠⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠟⠁⠀⢻⠿⣿⣧⡐⠤⢤⡤⠤⢂⣼⣿⠿⡟⠀⠈⠻⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠟⠛⠁⠀⠀⢀⠀⠀⢻⣿⣍⠓⠒⠒⠚⣩⣿⡟⠀⠀⡀⠀⠀⠈⠛⠻⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠟⠛⠉⠁⠀⠀⠀⠀⠀⠀⠀⠸⣦⡀⠀⠻⣿⣿⣿⣿⣿⣿⠟⠀⢀⣴⠇⠀⠀⠀⠀⠀⠀⠀⠈⠉⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠟⠉⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢻⣿⣦⣀⠀⠈⠉⠉⠁⠀⣀⣴⣿⡟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠻⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢿⣿⣿⠏⠀⠀⠀⠀⠹⣿⣿⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
+                "⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢿⠋⡀⠀⠀⠀⠀⢀⠙⣿⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿"
             };
 
-            string[] drill = new string[]
-            {
-                @" ___  ___  ___ _    _   ",
-                @"|   \| _ \_ _| |  | |  ",
-                @"| |) |   /| || |__| |__",
-                @"|___/|_|_\___|____|____|"
-            };
-
-            string[] sergeant = new string[]
-            {
-                @" ___ ___ ___  ___ ___  _   _ _____ ",
-                @"/ __| __| _ \/ __| __|/_\ | | |_   _|",
-                @"\__ \ _||   / (_ | _|_/ _ \| | | | |  ",
-                @"|___/___|_|_\\___|___/_/ \_\___| |_|  "
-            };
+            string separator = "==========================================";
 
             Console.WriteLine();
-            for (int i = 0; i < chevron.Length; i++)
+            for (int i = 0; i < brailleImage.Length; i++)
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.Write(chevron[i]);
+                // 1. Left side (Cropped Sergeant image, width 72)
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.Write(brailleImage[i].Substring(15, 50));
 
-                if (i >= 0 && i < 4)
-                {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.Write(drill[i]);
-                }
-                else if (i >= 5 && i < 9)
-                {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.Write(sergeant[i - 5]);
-                }
-                else if (i == 10)
-                {
-                    Console.ForegroundColor = ConsoleColor.DarkCyan;
-                    Console.Write("     TACTICAL AI AGENT LOOP");
-                }
-                else if (i == 11)
-                {
-                    Console.ForegroundColor = ConsoleColor.DarkCyan;
-                    Console.Write("         VERSION 1.0.0");
-                }
+                // 2. Vertical separator column (width 5)
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.Write("  |  ");
 
+                // 3. Right side (Tactical text info panel, width 42)
+                switch (i)
+                {
+                    case 4:
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.Write(separator);
+                        break;
+                    case 6:
+                        Console.ForegroundColor = ConsoleColor.Red;
+                        Console.Write("              DRILL SERGEANT");
+                        break;
+                    case 8:
+                        Console.ForegroundColor = ConsoleColor.Cyan;
+                        Console.Write("          TACTICAL AI AGENT LOOP");
+                        break;
+                    case 10:
+                        Console.ForegroundColor = ConsoleColor.DarkCyan;
+                        Console.Write("              VERSION 1.0.0");
+                        break;
+                    case 12:
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.Write(separator);
+                        break;
+                    case 14:
+                        Console.ForegroundColor = ConsoleColor.Gray;
+                        Console.Write("          SYSTEM STATUS : ");
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.Write("ONLINE");
+                        break;
+                    case 15:
+                        Console.ForegroundColor = ConsoleColor.Gray;
+                        Console.Write("          MCP LINK      : ");
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.Write("CONNECTED");
+                        break;
+                    case 16:
+                        Console.ForegroundColor = ConsoleColor.Gray;
+                        Console.Write("          API HANDSHAKE : ");
+                        Console.ForegroundColor = ConsoleColor.Green;
+                        Console.Write("SECURED");
+                        break;
+                    case 17:
+                        Console.ForegroundColor = ConsoleColor.Gray;
+                        Console.Write("          TACTICAL MODE : ");
+                        Console.ForegroundColor = ConsoleColor.Red;
+                        Console.Write("INTENSE");
+                        break;
+                    case 18:
+                        Console.ForegroundColor = ConsoleColor.Yellow;
+                        Console.Write(separator);
+                        break;
+                }
                 Console.WriteLine();
             }
             Console.ResetColor();
