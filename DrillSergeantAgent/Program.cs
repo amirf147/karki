@@ -13,6 +13,9 @@ using OpenAI;
 using OpenAI.Chat;
 using System.ClientModel.Primitives;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using DrillSergeantAgent.Models;
+using DrillSergeantAgent.Services;
 
 namespace DrillSergeantAgent
 {
@@ -28,15 +31,16 @@ namespace DrillSergeantAgent
         private static ChatClient? chatClient;
         private static List<ChatTool> tools = new();
         private static ILogger<Program>? logger;
+        private static ITelegramService? telegramService;
 
         static async Task Main(string[] args)
         {
-            using var loggerFactory = LoggerFactory.Create(builder =>
-            {
-                builder.AddConsole();
-                builder.SetMinimumLevel(LogLevel.Debug);
-            });
-            logger = loggerFactory.CreateLogger<Program>();
+            var serviceCollection = new ServiceCollection();
+            ConfigureServices(serviceCollection);
+            var serviceProvider = serviceCollection.BuildServiceProvider();
+
+            logger = serviceProvider.GetRequiredService<ILogger<Program>>();
+            telegramService = serviceProvider.GetRequiredService<ITelegramService>();
 
             Env.Load();
             azureOpenAIEndpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT") ?? "";
@@ -55,11 +59,11 @@ namespace DrillSergeantAgent
 
             if (string.IsNullOrEmpty(mcpApiKey) || string.IsNullOrEmpty(mcpUrl))
             {
-                logger!.LogError("ERROR: MCP_API_KEY or MCP_URL not found in .env file.");
-                return;
+                logger.LogError("ERROR: MCP_API_KEY or MCP_URL not found in .env file.");
+                Environment.Exit(1);
             }
 
-            // 2. Load system prompt from file
+            // Load system prompt from file
             string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "system_prompt.txt");
             if (!File.Exists(promptPath))
             {
@@ -72,7 +76,7 @@ namespace DrillSergeantAgent
             }
             else
             {
-                logger!.LogWarning("Warning: system_prompt.txt not found. Using default voice director prompt.");
+                logger.LogWarning("Warning: system_prompt.txt not found. Using default voice director prompt.");
                 systemPrompt = "You are an elite military-style Drill Sergeant. Call tool 'Gemini-TTS-Engine' when speaking.";
             }
 
@@ -145,196 +149,258 @@ namespace DrillSergeantAgent
             }
             catch (Exception ex)
             {
-                logger!.LogError(ex, "[SYSTEM ERROR] Failed to initialize Azure OpenAI.");
-                return;
+                logger.LogError(ex, "[SYSTEM ERROR] Failed to initialize Azure OpenAI.");
+                Environment.Exit(1);
             }
 
-            // 3. Print Banner
             PrintBanner();
 
-            // 4. Non-interactive mode check
-            if (args.Length > 0)
+            // Load Payload
+            TriggerPayload payload;
+            try
             {
-                string prompt = string.Join(" ", args);
-                logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
-                logger!.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
-                logger!.LogInformation("[SYSTEM] Non-interactive mode activated.");
-
-                List<ChatMessage> nonInteractiveHistory = new List<ChatMessage>
+                string jsonInput;
+                if (args.Length > 0)
                 {
-                    new SystemChatMessage(systemPrompt),
-                    new UserChatMessage(prompt)
-                };
-
-                await RunAgentLoop(nonInteractiveHistory);
+                    jsonInput = args[0];
+                }
+                else
+                {
+                    string fallbackPath = Path.Combine(Directory.GetCurrentDirectory(), "payload.json");
+                    if (File.Exists(fallbackPath))
+                    {
+                        jsonInput = await File.ReadAllTextAsync(fallbackPath);
+                    }
+                    else
+                    {
+                        logger.LogError("No payload provided in args and payload.json not found.");
+                        Environment.Exit(1);
+                        return;
+                    }
+                }
+                
+                payload = JsonSerializer.Deserialize<TriggerPayload>(jsonInput) ?? throw new Exception("Deserialization returned null");
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Failed to parse input payload.");
+                Environment.Exit(1);
                 return;
             }
 
-            // 5. Interactive Conversation loop
-            List<ChatMessage> conversationHistory = new List<ChatMessage>
+            try
             {
-                new SystemChatMessage(systemPrompt)
-            };
-
-            // Print status
-            logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
-            logger!.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
-            logger!.LogInformation("[SYSTEM] System prompt successfully initialized.");
-            logger!.LogInformation("[SYSTEM] Drill Sergeant Agent online. Ready for transmission.");
-
-            TypeWrite("DRILL SERGEANT: Stand at attention! Introduce yourself and state your task status. Now!\n\n", ConsoleColor.Red);
-
-            // Add initial welcome state to history to lock role context
-            conversationHistory.Add(new AssistantChatMessage("Stand at attention! Introduce yourself and state your task status. Now!"));
-
-            while (true)
-            {
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.Write("RECRUIT > ");
-                Console.ResetColor();
-                string userInput = Console.ReadLine() ?? "";
-
-                if (string.IsNullOrWhiteSpace(userInput)) continue;
-
-                if (userInput.Equals("exit", StringComparison.OrdinalIgnoreCase) || userInput.Equals("quit", StringComparison.OrdinalIgnoreCase))
+                if (payload.TriggerType == "scheduled_handoff")
                 {
-                    TypeWrite("DRILL SERGEANT: Dismissed! Get out of my sight!\n", ConsoleColor.Red);
-                    break;
+                    await ProcessScheduledHandoff(payload);
                 }
-
-                conversationHistory.Add(new UserChatMessage(userInput));
-
-                await RunAgentLoop(conversationHistory);
+                else if (payload.TriggerType == "user_request")
+                {
+                    await ProcessUserRequest(payload);
+                }
+                else
+                {
+                    logger.LogWarning("Unknown trigger_type: {Type}", payload.TriggerType);
+                }
             }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "An error occurred during agent execution.");
+                Environment.Exit(1);
+            }
+
+            logger.LogInformation("Execution completed. Exiting.");
+            Environment.Exit(0);
         }
 
-        private static async Task RunAgentLoop(List<ChatMessage> history)
+        private static void ConfigureServices(IServiceCollection services)
         {
-            logger!.LogDebug("[SYSTEM] Processing tactical request...");
+            services.AddLogging(builder =>
+            {
+                builder.AddConsole();
+                builder.SetMinimumLevel(LogLevel.Debug);
+            });
+            services.AddSingleton<ITelegramService, TelegramServiceStub>();
+        }
 
+        private static async Task ProcessScheduledHandoff(TriggerPayload payload)
+        {
+            logger!.LogInformation("[SYSTEM] Processing Scheduled Handoff.");
+            
+            string currentSystemPrompt = systemPrompt;
+            if (payload.Metadata != null && payload.Metadata.DaysSinceLastRun > 1)
+            {
+                currentSystemPrompt += $"\nCRITICAL: The recruit has been inactive for {payload.Metadata.DaysSinceLastRun} days. Be highly aggressive and demanding about this gap in activity.";
+            }
+
+            List<ChatMessage> history = new List<ChatMessage>
+            {
+                new SystemChatMessage(currentSystemPrompt),
+                new UserChatMessage($"Yesterday's Activity:\n{payload.HandoffDocument}\n\nSummarize yesterday's activity and set my targets for today.")
+            };
+
+            logger!.LogInformation("[AGENT] Calling Drill Sergeant Agent...");
+            string drillSergeantOutput = await CallAgentAsync(history);
+            Console.WriteLine();
+            TypeWrite("DRILL SERGEANT:\n" + drillSergeantOutput + "\n", ConsoleColor.Red);
+
+            string wedgeOutput = "";
+            if (payload.Metadata != null && payload.Metadata.ScoutDataIncluded)
+            {
+                logger!.LogInformation("[AGENT] Scout data included. Branching to Wedge Strategist...");
+                string wedgePrompt = "You are an elite Wedge Strategist. Analyze the provided market opportunities and output a minimal viable product (MVP) attack plan for solving the target company's problem.";
+                List<ChatMessage> wedgeHistory = new List<ChatMessage>
+                {
+                    new SystemChatMessage(wedgePrompt),
+                    new UserChatMessage($"Market Opportunities:\n{payload.HandoffDocument}")
+                };
+                wedgeOutput = await CallAgentAsync(wedgeHistory);
+                Console.WriteLine();
+                TypeWrite("WEDGE STRATEGIST:\n" + wedgeOutput + "\n", ConsoleColor.Cyan);
+            }
+
+            string combinedText = drillSergeantOutput;
+            if (!string.IsNullOrEmpty(wedgeOutput))
+            {
+                combinedText += "\n\nAlso, listen closely. Here is the Wedge Attack Plan:\n" + wedgeOutput;
+            }
+
+            string wavFilePath = await CallMcpTtsToolAsync(payload.PreferredProvider ?? "azure", combinedText);
+            await telegramService!.SendAudioMessageAsync(combinedText, wavFilePath);
+        }
+
+        private static async Task ProcessUserRequest(TriggerPayload payload)
+        {
+            logger!.LogInformation("[SYSTEM] Processing User Request.");
+            
+            List<ChatMessage> history = new List<ChatMessage>
+            {
+                new SystemChatMessage(systemPrompt),
+                new UserChatMessage(payload.UserMessage ?? "I need motivation!")
+            };
+
+            logger!.LogInformation("[AGENT] Calling Drill Sergeant Agent...");
+            string drillSergeantOutput = await CallAgentAsync(history);
+            Console.WriteLine();
+            TypeWrite("DRILL SERGEANT:\n" + drillSergeantOutput + "\n", ConsoleColor.Red);
+
+            string wavFilePath = await CallMcpTtsToolAsync(payload.PreferredProvider ?? "azure", drillSergeantOutput);
+            await telegramService!.SendAudioMessageAsync(drillSergeantOutput, wavFilePath);
+        }
+
+        private static async Task<string> CallAgentAsync(List<ChatMessage> history)
+        {
             var options = new ChatCompletionOptions();
             foreach (var tool in tools)
             {
                 options.Tools.Add(tool);
             }
 
-            while (true)
+            var responseResult = await chatClient!.CompleteChatAsync(history, options);
+            var response = responseResult.Value;
+            
+            if (response.ToolCalls.Count > 0)
             {
-                ChatCompletion response;
+                var toolCall = response.ToolCalls[0];
                 try
                 {
-                    var responseResult = await chatClient!.CompleteChatAsync(history, options);
-                    response = responseResult.Value;
-                }
-                catch (Exception ex)
-                {
-                    logger!.LogError(ex, "[SYSTEM ERROR] Failed to get response from Azure AI.");
-                    return;
-                }
-
-                if (response.ToolCalls.Count == 0)
-                {
-                    if (response.Content.Count > 0)
+                    var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
+                    if (argumentsDict != null && argumentsDict.TryGetValue("transcript", out var transcriptObj))
                     {
-                        var textContent = response.Content[0].Text;
-                        history.Add(new AssistantChatMessage(response));
-                        
-                        Console.WriteLine();
-                        TypeWrite("DRILL SERGEANT: " + textContent + "\n", ConsoleColor.Red);
-                        Console.WriteLine();
-                    }
-                    break;
-                }
-
-                // Process Tool Calls
-                history.Add(new AssistantChatMessage(response));
-                
-                foreach (var toolCall in response.ToolCalls)
-                {
-                    if (toolCall.FunctionName == "Gemini-TTS-Engine" || toolCall.FunctionName == "Azure-TTS-Engine")
-                    {
-                        logger!.LogInformation("[MCP SYSTEM] Intercepted call to '{Tool}'", toolCall.FunctionName);
-                        logger!.LogInformation("[MCP SYSTEM] Connecting to remote endpoint: {Endpoint}...", mcpUrl);
-
-                        // Parse arguments dynamically to pass to the MCP server
-                        var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
-
-                        var mcpRequestObj = new
-                        {
-                            name = toolCall.FunctionName,
-                            arguments = argumentsDict
-                        };
-
-                        string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
-                        HttpResponseMessage mcpResponse;
-                        try
-                        {
-                            var mcpContent = new StringContent(mcpJson, Encoding.UTF8, "application/json");
-
-                            using var mcpRequest = new HttpRequestMessage(HttpMethod.Post, mcpUrl);
-                            mcpRequest.Headers.Add("X-API-Key", mcpApiKey);
-                            mcpRequest.Content = mcpContent;
-
-                            mcpResponse = await httpClient.SendAsync(mcpRequest);
-                        }
-                        catch (Exception ex)
-                        {
-                            logger!.LogError(ex, "[MCP ERROR] Failed to connect to local MCP server upstream.");
-                            history.Add(new ToolChatMessage(toolCall.Id, "ERROR: Failed to connect to MCP server."));
-                            continue;
-                        }
-
-                        string mcpResult = string.Empty;
-                        if (mcpResponse.IsSuccessStatusCode)
-                        {
-                            string mcpRawBody = await mcpResponse.Content.ReadAsStringAsync();
-                            using var mcpDoc = JsonDocument.Parse(mcpRawBody);
-
-                            try
-                            {
-                                var contentArray = mcpDoc.RootElement.GetProperty("content");
-                                var sb = new StringBuilder();
-                                foreach (var element in contentArray.EnumerateArray())
-                                {
-                                    if (element.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "text")
-                                    {
-                                        string text = element.GetProperty("text").GetString() ?? "";
-                                        if (text.StartsWith("[SERVER DIAGNOSTIC LOGS]"))
-                                        {
-                                            logger!.LogDebug("Received MCP Server Diagnostics:\n{Logs}", text);
-                                        }
-                                        else
-                                        {
-                                            if (sb.Length > 0) sb.Append("\n\n");
-                                            sb.Append(text);
-                                        }
-                                    }
-                                }
-                                mcpResult = sb.ToString();
-                                if (string.IsNullOrEmpty(mcpResult))
-                                {
-                                    mcpResult = "SUCCESS";
-                                }
-                            }
-                            catch
-                            {
-                                mcpResult = "SUCCESS: Audio triggered.";
-                            }
-
-                            logger!.LogInformation("[MCP SYSTEM] Tool Output: {Output}", mcpResult);
-                        }
-                        else
-                        {
-                            mcpResult = $"ERROR: MCP Server returned code {mcpResponse.StatusCode}";
-                            logger!.LogError("[MCP ERROR] Handshake failed: {Result}", mcpResult);
-                        }
-
-                        history.Add(new ToolChatMessage(toolCall.Id, mcpResult));
+                        return transcriptObj.ToString() ?? "";
                     }
                 }
-                
-                // Loop continues to feed the function output back to the model
-                continue;
+                catch { }
+            }
+
+            if (response.Content.Count > 0)
+            {
+                return response.Content[0].Text;
+            }
+            return "";
+        }
+
+        private static async Task<string> CallMcpTtsToolAsync(string preferredProvider, string transcript)
+        {
+            string toolName = preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase) ? "Azure-TTS-Engine" : "Gemini-TTS-Engine";
+            logger!.LogInformation("[MCP] Invoking direct TTS tool: {Tool}", toolName);
+
+            object arguments;
+            if (toolName == "Azure-TTS-Engine")
+            {
+                arguments = new { transcript = transcript, voice = "en-US-AvaMultilingualNeural", rate = "fast" };
+            }
+            else
+            {
+                arguments = new { transcript = transcript, styleNote = "Aggressive pacing, demanding tone." };
+            }
+
+            var mcpRequestObj = new
+            {
+                name = toolName,
+                arguments = arguments
+            };
+
+            string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
+            HttpResponseMessage mcpResponse;
+
+            try
+            {
+                var mcpContent = new StringContent(mcpJson, Encoding.UTF8, "application/json");
+
+                using var mcpRequest = new HttpRequestMessage(HttpMethod.Post, mcpUrl);
+                mcpRequest.Headers.Add("X-API-Key", mcpApiKey);
+                mcpRequest.Content = mcpContent;
+
+                mcpResponse = await httpClient.SendAsync(mcpRequest);
+            }
+            catch (Exception ex)
+            {
+                logger!.LogError(ex, "[MCP ERROR] Failed to connect to local MCP server upstream.");
+                return "dummy_error_path.wav";
+            }
+
+            if (mcpResponse.IsSuccessStatusCode)
+            {
+                string mcpRawBody = await mcpResponse.Content.ReadAsStringAsync();
+                using var mcpDoc = JsonDocument.Parse(mcpRawBody);
+
+                string mcpResultText = "";
+                try
+                {
+                    var contentArray = mcpDoc.RootElement.GetProperty("content");
+                    var sb = new StringBuilder();
+                    foreach (var element in contentArray.EnumerateArray())
+                    {
+                        if (element.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "text")
+                        {
+                            string text = element.GetProperty("text").GetString() ?? "";
+                            if (!text.StartsWith("[SERVER DIAGNOSTIC LOGS]"))
+                            {
+                                sb.AppendLine(text);
+                            }
+                        }
+                    }
+                    mcpResultText = sb.ToString().Trim();
+                }
+                catch { }
+
+                logger!.LogInformation("[MCP] Tool returned: {Result}", mcpResultText);
+
+                string defaultPath = "generated_audio.wav";
+                int idx = mcpResultText.IndexOf(".wav", StringComparison.OrdinalIgnoreCase);
+                if (idx > 0)
+                {
+                    int startIdx = mcpResultText.LastIndexOf(' ', idx);
+                    if (startIdx == -1) startIdx = 0; else startIdx++;
+                    defaultPath = mcpResultText.Substring(startIdx, idx - startIdx + 4).Trim('\'', '\"');
+                }
+                return defaultPath;
+            }
+            else
+            {
+                logger!.LogError("[MCP ERROR] Server returned code {Code}", mcpResponse.StatusCode);
+                return "dummy_error_path.wav";
             }
         }
 
@@ -372,15 +438,12 @@ namespace DrillSergeantAgent
             Console.WriteLine();
             for (int i = 0; i < brailleImage.Length; i++)
             {
-                // 1. Left side (Cropped Sergeant image, width 72)
                 Console.ForegroundColor = ConsoleColor.Green;
                 Console.Write(brailleImage[i].Substring(15, 50));
 
-                // 2. Vertical separator column (width 5)
                 Console.ForegroundColor = ConsoleColor.DarkGray;
                 Console.Write("  |  ");
 
-                // 3. Right side (Tactical text info panel, width 42)
                 switch (i)
                 {
                     case 4:
