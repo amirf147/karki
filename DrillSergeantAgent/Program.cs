@@ -157,8 +157,8 @@ namespace DrillSergeantAgent
             {
                 string prompt = string.Join(" ", args);
                 logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
-                logger.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
-                logger.LogInformation("[SYSTEM] Non-interactive mode activated.");
+                logger!.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
+                logger!.LogInformation("[SYSTEM] Non-interactive mode activated.");
 
                 List<ChatMessage> nonInteractiveHistory = new List<ChatMessage>
                 {
@@ -178,9 +178,9 @@ namespace DrillSergeantAgent
 
             // Print status
             logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
-            logger.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
-            logger.LogInformation("[SYSTEM] System prompt successfully initialized.");
-            logger.LogInformation("[SYSTEM] Drill Sergeant Agent online. Ready for transmission.");
+            logger!.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
+            logger!.LogInformation("[SYSTEM] System prompt successfully initialized.");
+            logger!.LogInformation("[SYSTEM] Drill Sergeant Agent online. Ready for transmission.");
 
             TypeWrite("DRILL SERGEANT: Stand at attention! Introduce yourself and state your task status. Now!\n\n", ConsoleColor.Red);
 
@@ -254,7 +254,7 @@ namespace DrillSergeantAgent
                     if (toolCall.FunctionName == "Gemini-TTS-Engine" || toolCall.FunctionName == "Azure-TTS-Engine")
                     {
                         logger!.LogInformation("[MCP SYSTEM] Intercepted call to '{Tool}'", toolCall.FunctionName);
-                        logger.LogInformation("[MCP SYSTEM] Connecting to remote endpoint: {Endpoint}...", mcpUrl);
+                        logger!.LogInformation("[MCP SYSTEM] Connecting to remote endpoint: {Endpoint}...", mcpUrl);
 
                         // Parse arguments dynamically to pass to the MCP server
                         var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
