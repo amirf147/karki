@@ -12,6 +12,7 @@ using Azure.Identity;
 using OpenAI;
 using OpenAI.Chat;
 using System.ClientModel.Primitives;
+using Microsoft.Extensions.Logging;
 
 namespace DrillSergeantAgent
 {
@@ -26,9 +27,17 @@ namespace DrillSergeantAgent
         
         private static ChatClient? chatClient;
         private static List<ChatTool> tools = new();
+        private static ILogger<Program>? logger;
 
         static async Task Main(string[] args)
         {
+            using var loggerFactory = LoggerFactory.Create(builder =>
+            {
+                builder.AddConsole();
+                builder.SetMinimumLevel(LogLevel.Debug);
+            });
+            logger = loggerFactory.CreateLogger<Program>();
+
             Env.Load();
             azureOpenAIEndpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT") ?? "";
             azureOpenAIDeployment = Environment.GetEnvironmentVariable("AZURE_OPENAI_DEPLOYMENT") ?? "";
@@ -46,9 +55,7 @@ namespace DrillSergeantAgent
 
             if (string.IsNullOrEmpty(mcpApiKey) || string.IsNullOrEmpty(mcpUrl))
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine("ERROR: MCP_API_KEY or MCP_URL not found in .env file.");
-                Console.ResetColor();
+                logger!.LogError("ERROR: MCP_API_KEY or MCP_URL not found in .env file.");
                 return;
             }
 
@@ -65,9 +72,7 @@ namespace DrillSergeantAgent
             }
             else
             {
-                Console.ForegroundColor = ConsoleColor.Yellow;
-                Console.WriteLine("Warning: system_prompt.txt not found. Using default voice director prompt.");
-                Console.ResetColor();
+                logger!.LogWarning("Warning: system_prompt.txt not found. Using default voice director prompt.");
                 systemPrompt = "You are an elite military-style Drill Sergeant. Call tool 'Gemini-TTS-Engine' when speaking.";
             }
 
@@ -109,12 +114,38 @@ namespace DrillSergeantAgent
                         required = new[] { "transcript", "styleNote" }
                     })
                 ));
+
+                tools.Add(ChatTool.CreateFunctionTool(
+                    functionName: "Azure-TTS-Engine",
+                    functionDescription: "Generates high-intensity spoken audio briefs via Microsoft Azure Cognitive Services Speech API.",
+                    functionParameters: BinaryData.FromObjectAsJson(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            transcript = new
+                            {
+                                type = "string",
+                                description = "The raw text the drill sergeant needs to speak, containing inline style notes inside brackets like [shouting] or [pause]."
+                            },
+                            voice = new
+                            {
+                                type = "string",
+                                description = "The Azure TTS voice model to use. Default to: 'en-US-AvaMultilingualNeural'."
+                            },
+                            rate = new
+                            {
+                                type = "string",
+                                description = "Prosody speaking rate, e.g. '+20.00%', '+10.00%' or 'fast'."
+                            }
+                        },
+                        required = new[] { "transcript" }
+                    })
+                ));
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine($"[SYSTEM ERROR] Failed to initialize Azure OpenAI: {ex.Message}");
-                Console.ResetColor();
+                logger!.LogError(ex, "[SYSTEM ERROR] Failed to initialize Azure OpenAI.");
                 return;
             }
 
@@ -125,11 +156,9 @@ namespace DrillSergeantAgent
             if (args.Length > 0)
             {
                 string prompt = string.Join(" ", args);
-                Console.ForegroundColor = ConsoleColor.Green;
-                Console.WriteLine($"[SYSTEM] Handshake Key Loaded: {mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length))}...");
-                Console.WriteLine($"[SYSTEM] Target MCP Endpoint: {mcpUrl}");
-                Console.WriteLine("[SYSTEM] Non-interactive mode activated.");
-                Console.WriteLine();
+                logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
+                logger.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
+                logger.LogInformation("[SYSTEM] Non-interactive mode activated.");
 
                 List<ChatMessage> nonInteractiveHistory = new List<ChatMessage>
                 {
@@ -148,12 +177,10 @@ namespace DrillSergeantAgent
             };
 
             // Print status
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.WriteLine($"[SYSTEM] Handshake Key Loaded: {mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length))}...");
-            Console.WriteLine($"[SYSTEM] Target MCP Endpoint: {mcpUrl}");
-            Console.WriteLine("[SYSTEM] System prompt successfully initialized.");
-            Console.WriteLine("[SYSTEM] Drill Sergeant Agent online. Ready for transmission.");
-            Console.WriteLine();
+            logger!.LogInformation("[SYSTEM] Handshake Key Loaded: {Key}...", mcpApiKey.Substring(0, Math.Min(5, mcpApiKey.Length)));
+            logger.LogInformation("[SYSTEM] Target MCP Endpoint: {Endpoint}", mcpUrl);
+            logger.LogInformation("[SYSTEM] System prompt successfully initialized.");
+            logger.LogInformation("[SYSTEM] Drill Sergeant Agent online. Ready for transmission.");
 
             TypeWrite("DRILL SERGEANT: Stand at attention! Introduce yourself and state your task status. Now!\n\n", ConsoleColor.Red);
 
@@ -183,9 +210,7 @@ namespace DrillSergeantAgent
 
         private static async Task RunAgentLoop(List<ChatMessage> history)
         {
-            Console.ForegroundColor = ConsoleColor.Yellow;
-            Console.WriteLine("[SYSTEM] Processing tactical request...");
-            Console.ResetColor();
+            logger!.LogDebug("[SYSTEM] Processing tactical request...");
 
             var options = new ChatCompletionOptions();
             foreach (var tool in tools)
@@ -203,9 +228,7 @@ namespace DrillSergeantAgent
                 }
                 catch (Exception ex)
                 {
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine($"[SYSTEM ERROR] Failed to get response from Azure AI: {ex.Message}");
-                    Console.ResetColor();
+                    logger!.LogError(ex, "[SYSTEM ERROR] Failed to get response from Azure AI.");
                     return;
                 }
 
@@ -228,26 +251,18 @@ namespace DrillSergeantAgent
                 
                 foreach (var toolCall in response.ToolCalls)
                 {
-                    if (toolCall.FunctionName == "Gemini-TTS-Engine")
+                    if (toolCall.FunctionName == "Gemini-TTS-Engine" || toolCall.FunctionName == "Azure-TTS-Engine")
                     {
-                        var args = JsonDocument.Parse(toolCall.FunctionArguments.ToString());
-                        string transcript = args.RootElement.GetProperty("transcript").GetString() ?? "";
-                        string styleNote = args.RootElement.GetProperty("styleNote").GetString() ?? "";
+                        logger!.LogInformation("[MCP SYSTEM] Intercepted call to '{Tool}'", toolCall.FunctionName);
+                        logger.LogInformation("[MCP SYSTEM] Connecting to remote endpoint: {Endpoint}...", mcpUrl);
 
-                        Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine($"[MCP SYSTEM] Intercepted call to '{toolCall.FunctionName}'");
-                        Console.WriteLine($"[MCP SYSTEM] Pacing/Accent Note: \"{styleNote}\"");
-                        Console.WriteLine($"[MCP SYSTEM] Connecting to remote endpoint: {mcpUrl}...");
-                        Console.ResetColor();
+                        // Parse arguments dynamically to pass to the MCP server
+                        var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
 
-                        // Dispatch to MCP Server
                         var mcpRequestObj = new
                         {
-                            arguments = new
-                            {
-                                transcript = transcript,
-                                styleNote = styleNote
-                            }
+                            name = toolCall.FunctionName,
+                            arguments = argumentsDict
                         };
 
                         string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
@@ -264,9 +279,7 @@ namespace DrillSergeantAgent
                         }
                         catch (Exception ex)
                         {
-                            Console.ForegroundColor = ConsoleColor.Red;
-                            Console.WriteLine($"[MCP ERROR] Failed to connect to local MCP server upstream: {ex.Message}");
-                            Console.ResetColor();
+                            logger!.LogError(ex, "[MCP ERROR] Failed to connect to local MCP server upstream.");
                             history.Add(new ToolChatMessage(toolCall.Id, "ERROR: Failed to connect to MCP server."));
                             continue;
                         }
@@ -288,11 +301,7 @@ namespace DrillSergeantAgent
                                         string text = element.GetProperty("text").GetString() ?? "";
                                         if (text.StartsWith("[SERVER DIAGNOSTIC LOGS]"))
                                         {
-                                            Console.ForegroundColor = ConsoleColor.DarkGray;
-                                            Console.WriteLine();
-                                            Console.WriteLine(text);
-                                            Console.WriteLine();
-                                            Console.ResetColor();
+                                            logger!.LogDebug("Received MCP Server Diagnostics:\n{Logs}", text);
                                         }
                                         else
                                         {
@@ -312,16 +321,12 @@ namespace DrillSergeantAgent
                                 mcpResult = "SUCCESS: Audio triggered.";
                             }
 
-                            Console.ForegroundColor = ConsoleColor.Green;
-                            Console.WriteLine($"[MCP SYSTEM] Tool Output: {mcpResult}");
-                            Console.ResetColor();
+                            logger!.LogInformation("[MCP SYSTEM] Tool Output: {Output}", mcpResult);
                         }
                         else
                         {
                             mcpResult = $"ERROR: MCP Server returned code {mcpResponse.StatusCode}";
-                            Console.ForegroundColor = ConsoleColor.Red;
-                            Console.WriteLine($"[MCP ERROR] Handshake failed: {mcpResult}");
-                            Console.ResetColor();
+                            logger!.LogError("[MCP ERROR] Handshake failed: {Result}", mcpResult);
                         }
 
                         history.Add(new ToolChatMessage(toolCall.Id, mcpResult));
