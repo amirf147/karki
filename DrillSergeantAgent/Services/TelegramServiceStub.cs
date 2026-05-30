@@ -15,7 +15,7 @@ namespace DrillSergeantAgent.Services
             _isAzureEnvironment = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AZURE_ENVIRONMENT"));
         }
 
-        public Task StartPollingAsync()
+        public Task StartPollingAsync(Func<string, long, Task> onMessageReceived)
         {
             _logger.LogInformation("[TELEGRAM STUB] StartPollingAsync called (Local Mode).");
             return Task.CompletedTask;
@@ -27,9 +27,10 @@ namespace DrillSergeantAgent.Services
             return Task.CompletedTask;
         }
 
-        public Task SendAudioMessageAsync(string textTranscript, string wavFilePath)
+        public Task SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null)
         {
             _logger.LogInformation("[TELEGRAM STUB] SendAudioMessageAsync called.");
+            _logger.LogInformation("              Chat ID: {ChatId}", chatId?.ToString() ?? "Default");
             _logger.LogInformation("              Transcript length: {Length}", textTranscript.Length);
             _logger.LogInformation("              Audio Path: {Path}", wavFilePath);
             return Task.CompletedTask;

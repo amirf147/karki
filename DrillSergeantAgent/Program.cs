@@ -36,6 +36,8 @@ namespace DrillSergeantAgent
 
         static async Task Main(string[] args)
         {
+            Env.Load();
+
             var serviceCollection = new ServiceCollection();
             ConfigureServices(serviceCollection);
             var serviceProvider = serviceCollection.BuildServiceProvider();
@@ -43,7 +45,6 @@ namespace DrillSergeantAgent
             logger = serviceProvider.GetRequiredService<ILogger<Program>>();
             telegramService = serviceProvider.GetRequiredService<ITelegramService>();
 
-            Env.Load();
             azureOpenAIEndpoint = Environment.GetEnvironmentVariable("AZURE_OPENAI_ENDPOINT") ?? "";
             azureOpenAIDeployment = Environment.GetEnvironmentVariable("AZURE_OPENAI_DEPLOYMENT") ?? "";
             mcpApiKey = Environment.GetEnvironmentVariable("MCP_API_KEY") ?? "";
@@ -156,6 +157,40 @@ namespace DrillSergeantAgent
 
             PrintBanner();
 
+            if (args.Length > 0 && args[0] == "--listen")
+            {
+                logger!.LogInformation("[SYSTEM] Starting Telegram Listener Mode...");
+                
+                Func<string, long, Task> onMessageReceived = async (messageText, chatId) =>
+                {
+                    logger!.LogInformation("[TELEGRAM CALLBACK] Processing message from chat {ChatId}: {Text}", chatId, messageText);
+                    
+                    var payload = new TriggerPayload(
+                        TriggerType: "user_request",
+                        Timestamp: DateTime.UtcNow.ToString("o"),
+                        Metadata: null,
+                        HandoffDocument: null,
+                        UserMessage: messageText,
+                        PreferredProvider: "azure"
+                    );
+                    
+                    await ProcessUserRequest(payload, chatId);
+                };
+
+                await telegramService!.StartPollingAsync(onMessageReceived);
+                
+                // Keep running until Ctrl+C
+                logger!.LogInformation("Telegram listener is active. Press Ctrl+C to exit.");
+                var tcs = new TaskCompletionSource();
+                AppDomain.CurrentDomain.ProcessExit += (s, e) => tcs.SetResult();
+                Console.CancelKeyPress += (s, e) => {
+                    e.Cancel = true;
+                    tcs.SetResult();
+                };
+                await tcs.Task;
+                Environment.Exit(0);
+            }
+
             // Load Payload
             TriggerPayload payload;
             try
@@ -222,10 +257,19 @@ namespace DrillSergeantAgent
                 builder.AddConsole();
                 builder.SetMinimumLevel(LogLevel.Debug);
             });
-            services.AddSingleton<ITelegramService, TelegramServiceStub>();
+
+            string botToken = Environment.GetEnvironmentVariable("TELEGRAM_BOT_TOKEN") ?? "";
+            if (!string.IsNullOrEmpty(botToken))
+            {
+                services.AddSingleton<ITelegramService, TelegramService>();
+            }
+            else
+            {
+                services.AddSingleton<ITelegramService, TelegramServiceStub>();
+            }
         }
 
-        private static async Task ProcessScheduledHandoff(TriggerPayload payload)
+        private static async Task ProcessScheduledHandoff(TriggerPayload payload, long? targetChatId = null)
         {
             logger!.LogInformation("[SYSTEM] Processing Scheduled Handoff.");
 
@@ -285,10 +329,10 @@ namespace DrillSergeantAgent
             }
 
             string wavFilePath = await CallMcpTtsToolAsync(payload.PreferredProvider ?? "azure", combinedText);
-            await telegramService!.SendAudioMessageAsync(combinedText, wavFilePath);
+            await telegramService!.SendAudioMessageAsync(combinedText, wavFilePath, targetChatId);
         }
 
-        private static async Task ProcessUserRequest(TriggerPayload payload)
+        private static async Task ProcessUserRequest(TriggerPayload payload, long? targetChatId = null)
         {
             logger!.LogInformation("[SYSTEM] Processing User Request.");
 
@@ -305,7 +349,7 @@ namespace DrillSergeantAgent
             TypeWrite("DRILL SERGEANT:\n" + drillSergeantOutput + "\n", ConsoleColor.Red);
 
             string wavFilePath = await CallMcpTtsToolAsync(payload.PreferredProvider ?? "azure", drillSergeantOutput);
-            await telegramService!.SendAudioMessageAsync(drillSergeantOutput, wavFilePath);
+            await telegramService!.SendAudioMessageAsync(drillSergeantOutput, wavFilePath, targetChatId);
         }
 
         private static async Task<string> CallAgentAsync(List<ChatMessage> history)
