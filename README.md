@@ -19,7 +19,7 @@ graph TD
 
 ### 1. **DrillSergeantAgent (The Orchestrator)**
 - Evals user progress against daily goals and manages interactive sessions.
-- Prompts are built dynamically using standard system templates in `prompts/system_prompt.txt`.
+- System instruction prompts are loaded from templates in the `prompts/` directory (such as `prompts/drill_prompt.md`).
 - Employs **Azure Identity** (`DefaultAzureCredential` / `BearerTokenPolicy`) to authenticate securely with Azure OpenAI instances hosting `gpt-4.1-nano`.
 - Intercepts and routes TTS command calls directly to the local MCP server.
 

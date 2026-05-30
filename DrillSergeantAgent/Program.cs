@@ -65,10 +65,10 @@ namespace DrillSergeantAgent
             }
 
             // Load system prompt from file
-            string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "system_prompt.txt");
+            string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "drill_prompt.md");
             if (!File.Exists(promptPath))
             {
-                promptPath = Path.Combine(Directory.GetCurrentDirectory(), "prompts", "system_prompt.txt");
+                promptPath = Path.Combine(Directory.GetCurrentDirectory(), "prompts", "drill_prompt.md");
             }
 
             if (File.Exists(promptPath))
@@ -77,7 +77,7 @@ namespace DrillSergeantAgent
             }
             else
             {
-                logger.LogWarning("Warning: system_prompt.txt not found. Using default voice director prompt.");
+                logger.LogWarning("Warning: drill_prompt.md not found. Using default voice director prompt.");
                 systemPrompt = "You are an elite military-style Drill Sergeant. Call tool 'Gemini-TTS-Engine' when speaking.";
             }
 
@@ -251,7 +251,23 @@ namespace DrillSergeantAgent
             if (payload.Metadata != null && payload.Metadata.ScoutDataIncluded)
             {
                 logger!.LogInformation("[AGENT] Scout data included. Branching to Wedge Strategist...");
-                string wedgePrompt = "You are an elite Wedge Strategist. Analyze the provided market opportunities and output a minimal viable product (MVP) attack plan for solving the target company's problem.";
+                string wedgePromptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "wedge_prompt.md");
+                if (!File.Exists(wedgePromptPath))
+                {
+                    wedgePromptPath = Path.Combine(Directory.GetCurrentDirectory(), "prompts", "wedge_prompt.md");
+                }
+
+                string wedgePrompt;
+                if (File.Exists(wedgePromptPath))
+                {
+                    wedgePrompt = await File.ReadAllTextAsync(wedgePromptPath);
+                }
+                else
+                {
+                    logger?.LogWarning("Warning: wedge_prompt.md not found. Using default Wedge Strategist prompt.");
+                    wedgePrompt = "You are an elite Wedge Strategist. Analyze the provided market opportunities and output a minimal viable product (MVP) attack plan for solving the target company's problem.";
+                }
+
                 List<ChatMessage> wedgeHistory = new List<ChatMessage>
                 {
                     new SystemChatMessage(wedgePrompt),

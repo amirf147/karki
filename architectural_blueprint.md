@@ -26,7 +26,8 @@ graph TD
 
 ---
 
-## VIEW 2: The State & Lifecycle View
+## VIEW 2: The State & Lifecycl
+e View
 
 **Goal:** Track the behavioral lifecycle of the system's most critical data structures or core operational agent.
 
