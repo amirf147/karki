@@ -1,5 +1,5 @@
 {
-  "trigger_type": "user_request", 
+  "trigger_type": "user_request",
   "timestamp": "2026-05-29T08:00:00Z",
   "metadata": null,
   "handoff_document": null,

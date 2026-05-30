@@ -1,21 +1,21 @@
 using System;
+using System.ClientModel.Primitives;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using DotNetEnv;
 using Azure;
 using Azure.AI.OpenAI;
 using Azure.Identity;
-using OpenAI;
-using OpenAI.Chat;
-using System.ClientModel.Primitives;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.DependencyInjection;
+using DotNetEnv;
 using DrillSergeantAgent.Models;
 using DrillSergeantAgent.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using OpenAI;
+using OpenAI.Chat;
 
 namespace DrillSergeantAgent
 {
@@ -27,7 +27,8 @@ namespace DrillSergeantAgent
         private static string mcpApiKey = string.Empty;
         private static string mcpUrl = string.Empty;
         private static string systemPrompt = string.Empty;
-        
+
+
         private static ChatClient? chatClient;
         private static List<ChatTool> tools = new();
         private static ILogger<Program>? logger;
@@ -83,7 +84,7 @@ namespace DrillSergeantAgent
             // Initialize ChatClient using token credentials
             try
             {
-                #pragma warning disable OPENAI001
+#pragma warning disable OPENAI001
                 BearerTokenPolicy tokenPolicy = new(
                     new DefaultAzureCredential(),
                     "https://ai.azure.com/.default");
@@ -178,7 +179,8 @@ namespace DrillSergeantAgent
                         return;
                     }
                 }
-                
+
+
                 payload = JsonSerializer.Deserialize<TriggerPayload>(jsonInput) ?? throw new Exception("Deserialization returned null");
             }
             catch (Exception ex)
@@ -226,7 +228,8 @@ namespace DrillSergeantAgent
         private static async Task ProcessScheduledHandoff(TriggerPayload payload)
         {
             logger!.LogInformation("[SYSTEM] Processing Scheduled Handoff.");
-            
+
+
             string currentSystemPrompt = systemPrompt;
             if (payload.Metadata != null && payload.Metadata.DaysSinceLastRun > 1)
             {
@@ -272,7 +275,8 @@ namespace DrillSergeantAgent
         private static async Task ProcessUserRequest(TriggerPayload payload)
         {
             logger!.LogInformation("[SYSTEM] Processing User Request.");
-            
+
+
             List<ChatMessage> history = new List<ChatMessage>
             {
                 new SystemChatMessage(systemPrompt),
@@ -298,7 +302,8 @@ namespace DrillSergeantAgent
 
             var responseResult = await chatClient!.CompleteChatAsync(history, options);
             var response = responseResult.Value;
-            
+
+
             if (response.ToolCalls.Count > 0)
             {
                 var toolCall = response.ToolCalls[0];
