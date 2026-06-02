@@ -1,6 +1,6 @@
 using System.Text.Json.Serialization;
 
-namespace DrillSergeantAgent.Models
+namespace DrillSergeantFunctions.Models
 {
     public record TriggerMetadata(
         [property: JsonPropertyName("days_since_last_run")] int DaysSinceLastRun,

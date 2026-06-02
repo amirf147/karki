@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 
-namespace DrillSergeantAgent.Services
+namespace DrillSergeantFunctions.Services
 {
     public class TelegramService : ITelegramService
     {
@@ -18,10 +18,10 @@ namespace DrillSergeantAgent.Services
         private readonly long? _defaultChatId;
         private long? _lastChatId;
 
-        public TelegramService(ILogger<TelegramService> logger)
+        public TelegramService(ILogger<TelegramService> logger, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
-            _httpClient = new HttpClient();
+            _httpClient = httpClientFactory.CreateClient();
             _botToken = Environment.GetEnvironmentVariable("TELEGRAM_BOT_TOKEN") ?? "";
             
             string chatIdStr = Environment.GetEnvironmentVariable("TELEGRAM_CHAT_ID") ?? "";
@@ -31,72 +31,7 @@ namespace DrillSergeantAgent.Services
             }
         }
 
-        public async Task StartPollingAsync(Func<string, long, Task> onMessageReceived)
-        {
-            if (string.IsNullOrEmpty(_botToken))
-            {
-                _logger.LogError("TELEGRAM ERROR: TELEGRAM_BOT_TOKEN is not configured.");
-                return;
-            }
 
-            _logger.LogInformation("Starting Telegram polling loop...");
-            long offset = 0;
-
-            while (true)
-            {
-                try
-                {
-                    string url = $"https://api.telegram.org/bot{_botToken}/getUpdates?offset={offset}&timeout=10";
-                    var response = await _httpClient.GetAsync(url);
-                    if (!response.IsSuccessStatusCode)
-                    {
-                        _logger.LogError("Telegram getUpdates failed with status: {Code}", response.StatusCode);
-                        await Task.Delay(5000);
-                        continue;
-                    }
-
-                    string json = await response.Content.ReadAsStringAsync();
-                    using var doc = JsonDocument.Parse(json);
-                    if (doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.GetBoolean())
-                    {
-                        var result = doc.RootElement.GetProperty("result");
-                        foreach (var update in result.EnumerateArray())
-                        {
-                            long updateId = update.GetProperty("update_id").GetInt64();
-                            offset = updateId + 1;
-
-                            if (update.TryGetProperty("message", out var message))
-                            {
-                                long chatId = message.GetProperty("chat").GetProperty("id").GetInt64();
-                                _lastChatId = chatId;
-
-                                string text = message.TryGetProperty("text", out var textProp) ? textProp.GetString() ?? "" : "";
-                                
-                                _logger.LogInformation("[TELEGRAM] Received message: '{Text}' from chat {ChatId}", text, chatId);
-
-                                _ = Task.Run(async () =>
-                                {
-                                    try
-                                    {
-                                        await onMessageReceived(text, chatId);
-                                    }
-                                    catch (Exception ex)
-                                    {
-                                        _logger.LogError(ex, "Error processing Telegram message callback: {Text}", text);
-                                    }
-                                });
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error in Telegram polling loop.");
-                }
-
-                await Task.Delay(1000);
-            }
-        }
 
         public Task HandleWebhookAsync(string payload)
         {
@@ -174,17 +109,61 @@ namespace DrillSergeantAgent.Services
                 {
                     try { File.Delete(oggFilePath); } catch { }
                 }
+                if (File.Exists(wavFilePath))
+                {
+                    try { File.Delete(wavFilePath); } catch { }
+                }
             }
         }
 
         private async Task<string> ConvertWavToOggAsync(string wavFilePath)
         {
-            string oggFilePath = Path.ChangeExtension(wavFilePath, ".ogg");
+            string oggFileName = Path.GetFileNameWithoutExtension(wavFilePath) + ".ogg";
+            string oggFilePath = Path.Combine(Path.GetTempPath(), oggFileName);
+            
+            // Resolve bundled FFmpeg path
+            string ffmpegPath = Path.Combine(AppContext.BaseDirectory, "binaries", "ffmpeg");
+            
+            // Check if ffmpeg exists at the bundled path, otherwise fallback to global
+            if (File.Exists(ffmpegPath))
+            {
+                _logger.LogInformation("Using bundled FFmpeg binary at: {Path}", ffmpegPath);
+                
+                // Ensure executable permissions on Linux
+                if (OperatingSystem.IsLinux())
+                {
+                    try
+                    {
+                        var chmodProcess = new Process
+                        {
+                            StartInfo = new ProcessStartInfo
+                            {
+                                FileName = "chmod",
+                                Arguments = $"+x \"{ffmpegPath}\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true
+                            }
+                        };
+                        chmodProcess.Start();
+                        await chmodProcess.WaitForExitAsync();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to set executable permission on bundled FFmpeg.");
+                    }
+                }
+            }
+            else
+            {
+                _logger.LogWarning("Bundled FFmpeg binary not found at {Path}. Falling back to global path.", ffmpegPath);
+                ffmpegPath = "ffmpeg"; // Fallback to path
+            }
+
             var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName = "ffmpeg",
+                    FileName = ffmpegPath,
                     Arguments = $"-y -i \"{wavFilePath}\" -c:a libopus -b:a 48k \"{oggFilePath}\"",
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,

@@ -1,0 +1,250 @@
+using System;
+using System.ClientModel.Primitives;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Azure.AI.OpenAI;
+using Azure.Identity;
+using DrillSergeantFunctions.Services;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using OpenAI;
+using OpenAI.Chat;
+
+namespace DrillSergeantFunctions
+{
+    public class AgentOrchestrator
+    {
+        private readonly ILogger<AgentOrchestrator> _logger;
+        private readonly ITelegramService _telegramService;
+        private readonly HttpClient _httpClient;
+        private readonly string _azureOpenAIEndpoint;
+        private readonly string _azureOpenAIDeployment;
+        private readonly string _mcpApiKey;
+        private readonly string _mcpUrl;
+        private readonly string _systemPrompt;
+        private readonly ChatClient _chatClient;
+        private readonly List<ChatTool> _tools = new();
+
+        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IConfiguration config, IHttpClientFactory httpClientFactory)
+        {
+            _logger = logger;
+            _telegramService = telegramService;
+            _httpClient = httpClientFactory.CreateClient();
+
+            _azureOpenAIEndpoint = config["AZURE_OPENAI_ENDPOINT"];
+            if (string.IsNullOrEmpty(_azureOpenAIEndpoint))
+            {
+                _logger.LogError("CRITICAL CONFIG MISSING: AZURE_OPENAI_ENDPOINT is null!");
+                throw new ArgumentNullException("AZURE_OPENAI_ENDPOINT missing");
+            }
+
+            _azureOpenAIDeployment = config["AZURE_OPENAI_DEPLOYMENT"];
+            if (string.IsNullOrEmpty(_azureOpenAIDeployment))
+            {
+                _logger.LogError("CRITICAL CONFIG MISSING: AZURE_OPENAI_DEPLOYMENT is null!");
+                throw new ArgumentNullException("AZURE_OPENAI_DEPLOYMENT missing");
+            }
+
+            _mcpApiKey = config["MCP_API_KEY"];
+            if (string.IsNullOrEmpty(_mcpApiKey))
+            {
+                _logger.LogError("CRITICAL CONFIG MISSING: MCP_API_KEY is null!");
+                throw new ArgumentNullException("MCP_API_KEY missing");
+            }
+
+            _mcpUrl = config["MCP_URL"];
+            if (string.IsNullOrEmpty(_mcpUrl))
+            {
+                _logger.LogError("CRITICAL CONFIG MISSING: MCP_URL is null!");
+                throw new ArgumentNullException("MCP_URL missing");
+            }
+
+            string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "drill_prompt.md");
+            if (File.Exists(promptPath))
+            {
+                _systemPrompt = File.ReadAllText(promptPath);
+            }
+            else
+            {
+                _systemPrompt = "You are an elite military-style Drill Sergeant. Call tool 'Gemini-TTS-Engine' when speaking.";
+            }
+
+            try
+            {
+#pragma warning disable OPENAI001
+                BearerTokenPolicy tokenPolicy = new(
+                    new DefaultAzureCredential(),
+                    "https://ai.azure.com/.default");
+
+                _chatClient = new ChatClient(
+                    authenticationPolicy: tokenPolicy,
+                    model: _azureOpenAIDeployment,
+                    options: new OpenAIClientOptions()
+                    {
+                        Endpoint = new Uri(_azureOpenAIEndpoint),
+                    });
+
+                _tools.Add(ChatTool.CreateFunctionTool(
+                    functionName: "Gemini-TTS-Engine",
+                    functionDescription: "Generates high-intensity spoken audio briefs via Gemini's Sadachbia voice model.",
+                    functionParameters: BinaryData.FromObjectAsJson(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            transcript = new { type = "string" },
+                            styleNote = new { type = "string" }
+                        },
+                        required = new[] { "transcript", "styleNote" }
+                    })
+                ));
+
+                _tools.Add(ChatTool.CreateFunctionTool(
+                    functionName: "Azure-TTS-Engine",
+                    functionDescription: "Generates high-intensity spoken audio briefs via Microsoft Azure Cognitive Services Speech API.",
+                    functionParameters: BinaryData.FromObjectAsJson(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            transcript = new { type = "string" },
+                            voice = new { type = "string" },
+                            rate = new { type = "string" }
+                        },
+                        required = new[] { "transcript" }
+                    })
+                ));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to initialize Azure OpenAI.");
+                throw;
+            }
+        }
+
+        public async Task ProcessUserRequestAsync(string userMessage, long chatId, string preferredProvider = "azure")
+        {
+            _logger.LogInformation("Processing User Request.");
+
+            List<ChatMessage> history = new List<ChatMessage>
+            {
+                new SystemChatMessage(_systemPrompt),
+                new UserChatMessage(string.IsNullOrEmpty(userMessage) ? "I need motivation!" : userMessage)
+            };
+
+            _logger.LogInformation("Calling Drill Sergeant Agent...");
+            string drillSergeantOutput = await CallAgentAsync(history);
+
+            string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, drillSergeantOutput);
+            await _telegramService.SendAudioMessageAsync(drillSergeantOutput, wavFilePath, chatId);
+        }
+
+        private async Task<string> CallAgentAsync(List<ChatMessage> history)
+        {
+            var options = new ChatCompletionOptions();
+            foreach (var tool in _tools)
+            {
+                options.Tools.Add(tool);
+            }
+
+            var responseResult = await _chatClient.CompleteChatAsync(history, options);
+            var response = responseResult.Value;
+
+            if (response.ToolCalls.Count > 0)
+            {
+                var toolCall = response.ToolCalls[0];
+                try
+                {
+                    var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
+                    if (argumentsDict != null && argumentsDict.TryGetValue("transcript", out var transcriptObj))
+                    {
+                        return transcriptObj.ToString() ?? "";
+                    }
+                }
+                catch { }
+            }
+
+            if (response.Content.Count > 0)
+            {
+                return response.Content[0].Text;
+            }
+            return "";
+        }
+
+        private async Task<string> CallMcpTtsToolAsync(string preferredProvider, string transcript)
+        {
+            string toolName = preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase) ? "Azure-TTS-Engine" : "Gemini-TTS-Engine";
+            
+            object arguments = toolName == "Azure-TTS-Engine" 
+                ? new { transcript = transcript, voice = "en-US-AvaMultilingualNeural", rate = "fast" } 
+                : new { transcript = transcript, styleNote = "Aggressive pacing, demanding tone." };
+
+            var mcpRequestObj = new { name = toolName, arguments = arguments };
+            string mcpJson = JsonSerializer.Serialize(mcpRequestObj);
+            
+            try
+            {
+                var mcpContent = new StringContent(mcpJson, Encoding.UTF8, "application/json");
+                using var mcpRequest = new HttpRequestMessage(HttpMethod.Post, _mcpUrl);
+                mcpRequest.Headers.Add("X-API-Key", _mcpApiKey);
+                mcpRequest.Content = mcpContent;
+
+                var mcpResponse = await _httpClient.SendAsync(mcpRequest);
+
+                if (mcpResponse.IsSuccessStatusCode)
+                {
+                    string mcpRawBody = await mcpResponse.Content.ReadAsStringAsync();
+                    using var mcpDoc = JsonDocument.Parse(mcpRawBody);
+
+                    string mcpResultText = "";
+                    try
+                    {
+                        var contentArray = mcpDoc.RootElement.GetProperty("content");
+                        var sb = new StringBuilder();
+                        foreach (var element in contentArray.EnumerateArray())
+                        {
+                            if (element.TryGetProperty("type", out var typeProp) && typeProp.GetString() == "text")
+                            {
+                                string text = element.GetProperty("text").GetString() ?? "";
+                                if (!text.StartsWith("[SERVER DIAGNOSTIC LOGS]"))
+                                {
+                                    sb.AppendLine(text);
+                                }
+                                else 
+                                {
+                                    _logger.LogInformation("Diagnostic Logs: {Logs}", text);
+                                }
+                            }
+                        }
+                        mcpResultText = sb.ToString().Trim();
+                    }
+                    catch { }
+
+                    string defaultPath = Path.Combine(Path.GetTempPath(), "generated_audio.wav");
+                    int idx = mcpResultText.IndexOf(".wav", StringComparison.OrdinalIgnoreCase);
+                    if (idx > 0)
+                    {
+                        int startIdx = mcpResultText.LastIndexOf(' ', idx);
+                        if (startIdx == -1) startIdx = 0; else startIdx++;
+                        defaultPath = mcpResultText.Substring(startIdx, idx - startIdx + 4).Trim('\'', '\"');
+                    }
+                    return defaultPath;
+                }
+                else
+                {
+                    _logger.LogError("[MCP ERROR] Server returned code {Code}", mcpResponse.StatusCode);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "[MCP ERROR] Failed to connect to local MCP server upstream.");
+            }
+            
+            return "dummy_error_path.wav";
+        }
+    }
+}
