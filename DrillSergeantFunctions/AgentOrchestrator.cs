@@ -20,6 +20,7 @@ namespace DrillSergeantFunctions
     {
         private readonly ILogger<AgentOrchestrator> _logger;
         private readonly ITelegramService _telegramService;
+        private readonly IBillingService _billingService;
         private readonly HttpClient _httpClient;
         private readonly string _azureOpenAIEndpoint;
         private readonly string _azureOpenAIDeployment;
@@ -28,11 +29,13 @@ namespace DrillSergeantFunctions
         private readonly string _systemPrompt;
         private readonly ChatClient _chatClient;
         private readonly List<ChatTool> _tools = new();
+        private static string _lastGeneratedScript = "";
 
-        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IConfiguration config, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
             _telegramService = telegramService;
+            _billingService = billingService;
             _httpClient = httpClientFactory.CreateClient();
 
             _azureOpenAIEndpoint = config["AZURE_OPENAI_ENDPOINT"];
@@ -126,9 +129,46 @@ namespace DrillSergeantFunctions
             }
         }
 
-        public async Task ProcessUserRequestAsync(string userMessage, long chatId, string preferredProvider = "azure")
+        public async Task ProcessUserRequestAsync(string userMessage, long chatId, string preferredProvider = "gemini")
         {
             _logger.LogInformation("Processing User Request.");
+
+            string msgLower = userMessage?.Trim().ToLower() ?? "";
+            if (msgLower == "/costs" || msgLower == "/cost" || msgLower == "/billing" || msgLower == "costs")
+            {
+                _logger.LogInformation("Billing/cost request received from Chat ID: {ChatId}", chatId);
+                string costReport = await _billingService.GetCostSummaryAsync();
+                await _telegramService.SendTextMessageAsync(chatId, costReport);
+                return;
+            }
+
+            if (msgLower == "hello" || msgLower == "hi" || msgLower == "/status" || msgLower == "/hello")
+            {
+                _logger.LogInformation("Status check request received: '{Msg}' from Chat ID: {ChatId}", userMessage, chatId);
+                string statusText = $"Hello, I am currently working.\n" +
+                                    $"Active LLM Deployment: {_azureOpenAIDeployment}\n" +
+                                    $"MCP Server URL: {_mcpUrl}\n" +
+                                    $"Preferred TTS Engine: {preferredProvider}\n" +
+                                    $"Your Telegram Chat ID: {chatId}\n" +
+                                    $"Status: ONLINE";
+                await _telegramService.SendTextMessageAsync(chatId, statusText);
+                return;
+            }
+
+            if (msgLower == "/speak" || msgLower == "/audio" || msgLower == "/play" || msgLower == "/generate")
+            {
+                if (string.IsNullOrEmpty(_lastGeneratedScript))
+                {
+                    _lastGeneratedScript = "Stand at attention recruit! No script has been generated yet. Send a message first!";
+                }
+
+                _logger.LogInformation("Speak request received for script: '{Script}'", _lastGeneratedScript);
+                await _telegramService.SendTextMessageAsync(chatId, "[SYNTHESIZING AUDIO...] Please wait.");
+                
+                string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, _lastGeneratedScript);
+                await _telegramService.SendAudioMessageAsync(_lastGeneratedScript, wavFilePath, chatId);
+                return;
+            }
 
             List<ChatMessage> history = new List<ChatMessage>
             {
@@ -138,9 +178,12 @@ namespace DrillSergeantFunctions
 
             _logger.LogInformation("Calling Drill Sergeant Agent...");
             string drillSergeantOutput = await CallAgentAsync(history);
+            
+            _lastGeneratedScript = drillSergeantOutput;
 
-            string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, drillSergeantOutput);
-            await _telegramService.SendAudioMessageAsync(drillSergeantOutput, wavFilePath, chatId);
+            _logger.LogInformation("Drill Sergeant script generated. Saving in memory and returning text.");
+            string responseText = $"[MOTIVATION SCRIPT GENERATED]\n\n{drillSergeantOutput}\n\nTo listen to this brief, reply with /speak";
+            await _telegramService.SendTextMessageAsync(chatId, responseText);
         }
 
         private async Task<string> CallAgentAsync(List<ChatMessage> history)

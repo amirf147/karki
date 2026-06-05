@@ -27,12 +27,24 @@ namespace DrillSergeantFunctions.Services
             return Task.CompletedTask;
         }
 
-        public Task SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null)
+        public Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null)
         {
             _logger.LogInformation("[TELEGRAM STUB] SendAudioMessageAsync called.");
             _logger.LogInformation("              Chat ID: {ChatId}", chatId?.ToString() ?? "Default");
             _logger.LogInformation("              Transcript length: {Length}", textTranscript.Length);
             _logger.LogInformation("              Audio Path: {Path}", wavFilePath);
+            var stubLogs = new System.Collections.Generic.List<string>
+            {
+                $"[STUB LOG] SendAudioMessageAsync called for Chat ID: {chatId?.ToString() ?? "Default"}",
+                $"[STUB LOG] Transcript: {textTranscript}",
+                $"[STUB LOG] Audio Path: {wavFilePath}"
+            };
+            return Task.FromResult(stubLogs);
+        }
+
+        public Task SendTextMessageAsync(long chatId, string text)
+        {
+            _logger.LogInformation("[TELEGRAM STUB] SendTextMessageAsync called. ChatId: {ChatId}, Text: {Text}", chatId, text);
             return Task.CompletedTask;
         }
     }

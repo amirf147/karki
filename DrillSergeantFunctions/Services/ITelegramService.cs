@@ -7,7 +7,7 @@ namespace DrillSergeantFunctions.Services
     {
 
         Task HandleWebhookAsync(string payload);
-        Task SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null);
+        Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null);
         Task SendTextMessageAsync(long chatId, string text);
     }
 }
