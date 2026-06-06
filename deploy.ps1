@@ -14,39 +14,12 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 Write-Host "2. Creating clean publish.zip using entry-by-entry compression (forcing Linux forward slashes and execute permissions)..." -ForegroundColor Cyan
-if (Test-Path $zipPath) {
-    Remove-Item -Path $zipPath -Force
-}
+# Run the Python zip-helper script to create a valid zip with execute permissions
+python zip-helper.py
 
-Add-Type -AssemblyName System.IO.Compression
-$archive = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)
-
-$sourceDirResolved = [System.IO.Path]::GetFullPath("DrillSergeantFunctions/publish")
-$files = Get-ChildItem -Path $sourceDirResolved -Recurse -File
-$permissionSetCount = 0
-
-foreach ($file in $files) {
-    $relativePath = $file.FullName.Substring($sourceDirResolved.Length + 1)
-    $normalizedPath = $relativePath.Replace('\', '/')
-    
-    $entry = $archive.CreateEntry($normalizedPath)
-    
-    $sourceStream = [System.IO.File]::OpenRead($file.FullName)
-    $entryStream = $entry.Open()
-    $sourceStream.CopyTo($entryStream)
-    $entryStream.Dispose()
-    $sourceStream.Dispose()
-    
-    if ($normalizedPath -eq "binaries/ffmpeg" -or $normalizedPath -like "*/ffmpeg") {
-        $entry.ExternalAttributes = -2115174400
-        $permissionSetCount++
-        Write-Host "-> Successfully set Unix execute permissions for entry: $normalizedPath" -ForegroundColor Green
-    }
-}
-$archive.Dispose()
-
-if ($permissionSetCount -eq 0) {
-    Write-Warning "Could not find binaries/ffmpeg inside the zip file! Execution permissions were not set."
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Zipping failed. Aborting deployment."
+    exit 1
 }
 
 Write-Host "4. Deploying package to Azure Function App '$funcAppPrimary' using Run-From-Package..." -ForegroundColor Cyan

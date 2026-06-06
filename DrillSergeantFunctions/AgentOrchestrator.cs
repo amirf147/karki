@@ -8,6 +8,8 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Azure.AI.OpenAI;
 using Azure.Identity;
+using Azure.Storage.Blobs;
+using Azure.Storage.Sas;
 using DrillSergeantFunctions.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -29,6 +31,7 @@ namespace DrillSergeantFunctions
         private readonly string _systemPrompt;
         private readonly ChatClient _chatClient;
         private readonly List<ChatTool> _tools = new();
+        private readonly string _storageConnectionString;
         private static string _lastGeneratedScript = "";
 
         public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IConfiguration config, IHttpClientFactory httpClientFactory)
@@ -65,6 +68,8 @@ namespace DrillSergeantFunctions
                 _logger.LogError("CRITICAL CONFIG MISSING: MCP_URL is null!");
                 throw new ArgumentNullException("MCP_URL missing");
             }
+
+            _storageConnectionString = config["AzureWebJobsStorage"] ?? config["AZURE_STORAGE_CONNECTION_STRING"] ?? "";
 
             string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "drill_prompt.md");
             if (File.Exists(promptPath))
@@ -166,7 +171,13 @@ namespace DrillSergeantFunctions
                 await _telegramService.SendTextMessageAsync(chatId, "[SYNTHESIZING AUDIO...] Please wait.");
                 
                 string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, _lastGeneratedScript);
-                await _telegramService.SendAudioMessageAsync(_lastGeneratedScript, wavFilePath, chatId);
+                wavFilePath = SignBlobUrlIfPrivate(wavFilePath);
+                var audioLogs = await _telegramService.SendAudioMessageAsync(_lastGeneratedScript, wavFilePath, chatId);
+                if (audioLogs != null && audioLogs.Count > 0)
+                {
+                    var logsMessage = "🔧 Audio pipeline logs:\n" + string.Join("\n", audioLogs);
+                    await _telegramService.SendTextMessageAsync(chatId, logsMessage);
+                }
                 return;
             }
 
@@ -288,6 +299,63 @@ namespace DrillSergeantFunctions
             }
             
             return "dummy_error_path.wav";
+        }
+
+        private string SignBlobUrlIfPrivate(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return url;
+            if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase) || !url.Contains(".blob.core.windows.net"))
+            {
+                return url; // Not a blob URL or local path
+            }
+
+            try
+            {
+                if (string.IsNullOrEmpty(_storageConnectionString) || _storageConnectionString.Contains("UseDevelopmentStorage=true"))
+                {
+                    _logger.LogWarning("Storage connection string is not available or is local development. Skipping SAS token generation.");
+                    return url;
+                }
+
+                var blobUri = new Uri(url);
+                var pathSegments = blobUri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (pathSegments.Length >= 2)
+                {
+                    string containerName = pathSegments[0];
+                    string blobName = string.Join("/", pathSegments[1..]);
+
+                    var sasBuilder = new BlobSasBuilder
+                    {
+                        BlobContainerName = containerName,
+                        BlobName = blobName,
+                        Resource = "b", // "b" for blob
+                        StartsOn = DateTimeOffset.UtcNow.AddMinutes(-2), // clock skew cushion
+                        ExpiresOn = DateTimeOffset.UtcNow.AddMinutes(10)
+                    };
+                    sasBuilder.SetPermissions(BlobSasPermissions.Read);
+
+                    var blobServiceClient = new BlobServiceClient(_storageConnectionString);
+                    var containerClient = blobServiceClient.GetBlobContainerClient(containerName);
+                    var blobClient = containerClient.GetBlobClient(blobName);
+
+                    if (blobClient.CanGenerateSasUri)
+                    {
+                        Uri sasUri = blobClient.GenerateSasUri(sasBuilder);
+                        _logger.LogInformation("Successfully generated 10-minute SAS token for private blob.");
+                        return sasUri.ToString();
+                    }
+                    else
+                    {
+                        _logger.LogWarning("BlobClient cannot generate SAS URI (CanGenerateSasUri is false).");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error generating SAS token for private blob URL: {Url}", url);
+            }
+
+            return url;
         }
     }
 }
