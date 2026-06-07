@@ -1,132 +1,258 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Azure.Identity;
-using Azure.Core;
+using Azure.Storage.Blobs;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace DrillSergeantFunctions.Services
 {
+    public class LedgerTransaction
+    {
+        public DateTime Timestamp { get; set; }
+        public string Operation { get; set; } = "";
+        public string ServiceType { get; set; } = "";
+        public double CostUsd { get; set; }
+        public string Details { get; set; } = "";
+        public double UsageCount { get; set; }
+    }
+
     public class BillingService : IBillingService
     {
         private readonly ILogger<BillingService> _logger;
         private readonly HttpClient _httpClient;
+        private readonly string _storageConnectionString;
+        private readonly string _ledgerContainer = "billing-ledger";
+        private readonly string _ledgerBlob = "ledger.json";
 
-        public BillingService(ILogger<BillingService> logger, IHttpClientFactory httpClientFactory)
+        public BillingService(ILogger<BillingService> logger, IHttpClientFactory httpClientFactory, IConfiguration config)
         {
             _logger = logger;
             _httpClient = httpClientFactory.CreateClient();
+            _storageConnectionString = config["AzureWebJobsStorage"] ?? config["AZURE_STORAGE_CONNECTION_STRING"] ?? "";
+        }
+
+        public async Task LogTransactionAsync(string operation, string serviceType, double costUsd, string details, double usageCount)
+        {
+            if (string.IsNullOrEmpty(_storageConnectionString))
+            {
+                _logger.LogWarning("Storage connection string is missing. Skipping transaction logging.");
+                return;
+            }
+
+            try
+            {
+                var containerClient = new BlobContainerClient(_storageConnectionString, _ledgerContainer);
+                await containerClient.CreateIfNotExistsAsync();
+
+                var blobClient = containerClient.GetBlobClient(_ledgerBlob);
+                List<LedgerTransaction> transactions = new();
+
+                if (await blobClient.ExistsAsync())
+                {
+                    var response = await blobClient.DownloadContentAsync();
+                    string json = response.Value.Content.ToString();
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        try
+                        {
+                            transactions = JsonSerializer.Deserialize<List<LedgerTransaction>>(json) ?? new();
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogError(ex, "Failed to deserialize ledger. Resetting ledger.");
+                        }
+                    }
+                }
+
+                transactions.Add(new LedgerTransaction
+                {
+                    Timestamp = DateTime.UtcNow,
+                    Operation = operation,
+                    ServiceType = serviceType,
+                    CostUsd = costUsd,
+                    Details = details,
+                    UsageCount = usageCount
+                });
+
+                string updatedJson = JsonSerializer.Serialize(transactions, new JsonSerializerOptions { WriteIndented = true });
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(updatedJson));
+                await blobClient.UploadAsync(stream, overwrite: true);
+
+                _logger.LogInformation("Logged transaction: {Operation} - {CostUsd:F8} USD", operation, costUsd);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to write transaction to billing ledger.");
+            }
         }
 
         public async Task<string> GetCostSummaryAsync()
         {
+            if (string.IsNullOrEmpty(_storageConnectionString))
+            {
+                return "ERROR: Storage connection string is not configured in App Settings.";
+            }
+
             try
             {
-                string subscriptionId = Environment.GetEnvironmentVariable("AZURE_SUBSCRIPTION_ID") ?? "";
-                string resourceGroup = Environment.GetEnvironmentVariable("AZURE_RESOURCE_GROUP") ?? "";
+                var containerClient = new BlobContainerClient(_storageConnectionString, _ledgerContainer);
+                var blobClient = containerClient.GetBlobClient(_ledgerBlob);
+                List<LedgerTransaction> transactions = new();
 
-                if (string.IsNullOrEmpty(subscriptionId) || string.IsNullOrEmpty(resourceGroup))
+                if (await blobClient.ExistsAsync())
                 {
-                    return "ERROR: AZURE_SUBSCRIPTION_ID or AZURE_RESOURCE_GROUP is not configured in App Settings.";
+                    var response = await blobClient.DownloadContentAsync();
+                    string json = response.Value.Content.ToString();
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        transactions = JsonSerializer.Deserialize<List<LedgerTransaction>>(json) ?? new();
+                    }
                 }
 
-                _logger.LogInformation("Acquiring token for Azure Resource Manager...");
-                var credential = new DefaultAzureCredential();
-                var tokenContext = new TokenRequestContext(new[] { "https://management.azure.com/.default" });
-                var tokenResult = await credential.GetTokenAsync(tokenContext);
-                string accessToken = tokenResult.Token;
+                // Summarize costs
+                double totalCost = 0.0;
+                double cost24h = 0.0;
+                
+                // Group totals
+                var totalBreakdown = new Dictionary<string, (double Cost, double Usage, string Unit)>();
+                var breakdown24h = new Dictionary<string, (double Cost, double Usage, string Unit)>();
 
-                string url = $"https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{resourceGroup}/providers/Microsoft.CostManagement/query?api-version=2021-10-01";
+                // Month-to-date TTS characters
+                double azureTtsMonthChars = 0.0;
+                var monthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
+                var cutoff24h = DateTime.UtcNow.AddDays(-1);
 
-                string nowStr = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
-                string startTotalStr = "2026-05-01T00:00:00Z";
-                string start24hStr = DateTime.UtcNow.AddDays(-1).ToString("yyyy-MM-ddTHH:mm:ssZ");
+                foreach (var tx in transactions)
+                {
+                    totalCost += tx.CostUsd;
+                    if (tx.Timestamp >= cutoff24h)
+                    {
+                        cost24h += tx.CostUsd;
+                    }
 
-                _logger.LogInformation("Querying total cost from {Start} to {End}...", startTotalStr, nowStr);
-                var totalRes = await QueryCostAsync(startTotalStr, nowStr, accessToken, url);
+                    if (tx.ServiceType == "Azure Cognitive Speech (TTS)" && tx.Timestamp >= monthStart)
+                    {
+                        azureTtsMonthChars += tx.UsageCount;
+                    }
 
-                _logger.LogInformation("Querying 24h cost from {Start} to {End}...", start24hStr, nowStr);
-                var cost24hRes = await QueryCostAsync(start24hStr, nowStr, accessToken, url);
+                    // Populate breakdown helper
+                    string unit = GetUnitForService(tx.ServiceType);
+                    
+                    // Total breakdown
+                    if (!totalBreakdown.ContainsKey(tx.ServiceType))
+                    {
+                        totalBreakdown[tx.ServiceType] = (0.0, 0.0, unit);
+                    }
+                    var currentTotal = totalBreakdown[tx.ServiceType];
+                    totalBreakdown[tx.ServiceType] = (currentTotal.Cost + tx.CostUsd, currentTotal.Usage + tx.UsageCount, unit);
 
-                string summary = $"💳 **Azure Resource Group Cost Report**\n" +
-                                 $"Scope: `{resourceGroup}`\n" +
-                                 $"----------------------------------\n" +
-                                 $"• **Total Cost (Since May 1):** {totalRes.Cost:F3} {totalRes.Currency}\n" +
-                                 $"• **Last 24 Hours Cost:** {cost24hRes.Cost:F3} {cost24hRes.Currency}\n" +
-                                 $"----------------------------------\n" +
-                                 $"*Note: Azure billing data is updated every 4-24 hours and may lag.*";
+                    // 24h breakdown
+                    if (tx.Timestamp >= cutoff24h)
+                    {
+                        if (!breakdown24h.ContainsKey(tx.ServiceType))
+                        {
+                            breakdown24h[tx.ServiceType] = (0.0, 0.0, unit);
+                        }
+                        var current24h = breakdown24h[tx.ServiceType];
+                        breakdown24h[tx.ServiceType] = (current24h.Cost + tx.CostUsd, current24h.Usage + tx.UsageCount, unit);
+                    }
+                }
 
-                return summary;
+                var sb = new StringBuilder();
+                sb.AppendLine("💳 **Tactical Billing & Cost Ledger**");
+                sb.AppendLine($"Scope: `drill-sergeant-rg` (Real-time tracking)");
+                sb.AppendLine("----------------------------------");
+                
+                sb.AppendLine("**📊 Last 24 Hours Breakdown:**");
+                if (breakdown24h.Count == 0)
+                {
+                    sb.AppendLine("• No activity recorded in the last 24 hours.");
+                }
+                else
+                {
+                    foreach (var kvp in breakdown24h)
+                    {
+                        string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
+                        sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
+                    }
+                }
+                sb.AppendLine($"**Total 24h Cost**: ${cost24h:F6}");
+                sb.AppendLine();
+
+                sb.AppendLine("**📈 Cumulative Breakdown (Since Inception):**");
+                if (totalBreakdown.Count == 0)
+                {
+                    sb.AppendLine("• No historical activity recorded.");
+                }
+                else
+                {
+                    foreach (var kvp in totalBreakdown)
+                    {
+                        string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
+                        sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
+                    }
+                }
+                sb.AppendLine($"**Total Cumulative Cost**: ${totalCost:F6}");
+                sb.AppendLine("----------------------------------");
+
+                sb.AppendLine("**🎁 Free Tier Allocations:**");
+                double remainingTts = Math.Max(0.0, 500000.0 - azureTtsMonthChars);
+                sb.AppendLine($"• **Azure TTS Characters**: {azureTtsMonthChars:N0} / 500,000 used (Remaining: {remainingTts:N0} characters)");
+                sb.AppendLine($"• **Compute Execution (F1 Plan)**: Active (100% Free compute)");
+                sb.AppendLine("----------------------------------");
+                sb.AppendLine($"*Note: This ledger logs transactional API usage directly inside the runtime hot path.*");
+
+                return sb.ToString();
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Failed to retrieve billing summary.");
-                return $"❌ **Billing Error:** {ex.Message}";
+                _logger.LogError(ex, "Failed to build ledger summary.");
+                return $"❌ **Billing Ledger Error:** {ex.Message}";
             }
         }
 
-        private async Task<(double Cost, string Currency)> QueryCostAsync(string fromDate, string toDate, string accessToken, string url)
+        private string GetUnitForService(string serviceType)
         {
-            var query = new
+            return serviceType switch
             {
-                type = "Usage",
-                timeframe = "Custom",
-                timePeriod = new
-                {
-                    from = fromDate,
-                    to = toDate
-                },
-                dataset = new
-                {
-                    granularity = "None",
-                    aggregation = new
-                    {
-                        totalCost = new
-                        {
-                            name = "PreTaxCost",
-                            @function = "Sum"
-                        }
-                    }
-                }
+                "Azure OpenAI (LLM)" => "tokens",
+                "Azure Cognitive Speech (TTS)" => "chars",
+                "Gemini Sadachbia Engine (TTS)" => "requests",
+                "Azure Blob Storage" => "ops",
+                "Azure Queue Storage" => "ops",
+                "Telegram Webhook Compute" => "runs",
+                _ => ""
             };
+        }
 
-            string json = JsonSerializer.Serialize(query);
-            using var request = new HttpRequestMessage(HttpMethod.Post, url);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
-
-            var response = await _httpClient.SendAsync(request);
-            if (!response.IsSuccessStatusCode)
+        private string FormatUsage(double usage, string unit)
+        {
+            if (unit == "tokens")
             {
-                string err = await response.Content.ReadAsStringAsync();
-                throw new Exception($"Query failed: {response.StatusCode} - {err}");
+                return $"{usage:N0} tokens";
             }
-
-            string responseBody = await response.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(responseBody);
-            var root = doc.RootElement;
-            
-            if (root.TryGetProperty("properties", out var props) && props.TryGetProperty("rows", out var rows))
+            if (unit == "chars")
             {
-                foreach (var row in rows.EnumerateArray())
-                {
-                    if (row.GetArrayLength() >= 2)
-                    {
-                        double cost = row[0].GetDouble();
-                        string currency = row[1].GetString() ?? "EUR";
-                        return (cost, currency);
-                    }
-                    else if (row.GetArrayLength() == 1)
-                    {
-                        return (row[0].GetDouble(), "EUR");
-                    }
-                }
+                return $"{usage:N0} characters";
             }
-            return (0.0, "EUR");
+            if (unit == "requests")
+            {
+                return $"{usage:N0} request{(usage == 1 ? "" : "s")}";
+            }
+            if (unit == "ops")
+            {
+                return $"{usage:N0} op{(usage == 1 ? "" : "s")}";
+            }
+            if (unit == "runs")
+            {
+                return $"{usage:N0} run{(usage == 1 ? "" : "s")}";
+            }
+            return $"{usage:N0}";
         }
     }
 }

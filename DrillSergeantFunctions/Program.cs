@@ -33,7 +33,16 @@ _ = Task.Run(async () =>
         if (long.TryParse(chatIdStr, out long chatId))
         {
             var telegramService = host.Services.GetRequiredService<DrillSergeantFunctions.Services.ITelegramService>();
-            await telegramService.SendTextMessageAsync(chatId, "Hello! Drill Sergeant service setup is complete. The system is online.");
+            var billingService = host.Services.GetRequiredService<DrillSergeantFunctions.Services.IBillingService>();
+            
+            // Log startup transaction
+            await billingService.LogTransactionAsync("Service Startup Probe", "Telegram Webhook Compute", 0.0, "System startup notification", 1);
+            
+            string receipt = "\n\n💸 **Transaction Cost**: $0.00000000\n" +
+                             "• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                             "• Queue Dequeue operation: $0.000000 (0 ops)";
+
+            await telegramService.SendTextMessageAsync(chatId, "Hello! Drill Sergeant service setup is complete. The system is online." + receipt);
         }
         else
         {

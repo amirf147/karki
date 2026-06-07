@@ -13,10 +13,12 @@ namespace DrillSergeantFunctions
     public class TelegramWebhookFunction
     {
         private readonly ILogger<TelegramWebhookFunction> _logger;
+        private readonly Services.IBillingService _billingService;
 
-        public TelegramWebhookFunction(ILogger<TelegramWebhookFunction> logger)
+        public TelegramWebhookFunction(ILogger<TelegramWebhookFunction> logger, Services.IBillingService billingService)
         {
             _logger = logger;
+            _billingService = billingService;
         }
 
         [Function("TelegramWebhook")]
@@ -36,6 +38,9 @@ namespace DrillSergeantFunctions
 
                     _logger.LogInformation("Received message: {Text} from chat {ChatId}", text, chatId);
 
+                    // Log Webhook execution to the billing ledger
+                    await _billingService.LogTransactionAsync("Webhook Ingest", "Telegram Webhook Compute", 0.0, "Processed webhook invocation", 1);
+
                     string connectionString = Environment.GetEnvironmentVariable("AzureWebJobsStorage") ?? "UseDevelopmentStorage=true";
                     var queueClient = new QueueClient(connectionString, "telegram-messages");
                     await queueClient.CreateIfNotExistsAsync();
@@ -46,6 +51,9 @@ namespace DrillSergeantFunctions
                     // Encoding to Base64 to ensure compatibility with Azure Functions QueueTrigger default behavior
                     string base64Payload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(payload));
                     await queueClient.SendMessageAsync(base64Payload);
+
+                    // Log Queue send transaction to the billing ledger
+                    await _billingService.LogTransactionAsync("Enqueued Message", "Azure Queue Storage", 0.00000004, "Enqueued telegram-messages item", 1);
                 }
             }
             catch (Exception ex)

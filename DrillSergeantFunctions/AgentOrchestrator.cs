@@ -34,6 +34,13 @@ namespace DrillSergeantFunctions
         private readonly string _storageConnectionString;
         private static string _lastGeneratedScript = "";
 
+        private const double CostOpenAIInputPerToken = 0.00000015;
+        private const double CostOpenAIOutputPerToken = 0.00000060;
+        private const double CostQueueOp = 0.00000004;
+        private const double CostBlobUpload = 0.000005;
+        private const double CostBlobRead = 0.0000004;
+        private const double CostAzureTtsChar = 0.000016;
+
         public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IConfiguration config, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
@@ -139,24 +146,48 @@ namespace DrillSergeantFunctions
             _logger.LogInformation("Processing User Request.");
 
             string msgLower = userMessage?.Trim().ToLower() ?? "";
+            string receipt = "";
+
             if (msgLower == "/costs" || msgLower == "/cost" || msgLower == "/billing" || msgLower == "costs")
             {
                 _logger.LogInformation("Billing/cost request received from Chat ID: {ChatId}", chatId);
+                
+                // Log costs command transactions
+                await _billingService.LogTransactionAsync("Process Costs Command", "Telegram Webhook Compute", 0.0, "Processed costs command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued costs request", 1);
+
                 string costReport = await _billingService.GetCostSummaryAsync();
-                await _telegramService.SendTextMessageAsync(chatId, costReport);
+                
+                receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Queue Dequeue operation: ${CostQueueOp:F8}";
+
+                await _telegramService.SendTextMessageAsync(chatId, costReport + receipt);
                 return;
             }
 
             if (msgLower == "hello" || msgLower == "hi" || msgLower == "/status" || msgLower == "/hello")
             {
                 _logger.LogInformation("Status check request received: '{Msg}' from Chat ID: {ChatId}", userMessage, chatId);
+
+                // Log status command transactions
+                await _billingService.LogTransactionAsync("Process Status Command", "Telegram Webhook Compute", 0.0, "Processed status command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued status request", 1);
+
                 string statusText = $"Hello, I am currently working.\n" +
                                     $"Active LLM Deployment: {_azureOpenAIDeployment}\n" +
                                     $"MCP Server URL: {_mcpUrl}\n" +
                                     $"Preferred TTS Engine: {preferredProvider}\n" +
                                     $"Your Telegram Chat ID: {chatId}\n" +
                                     $"Status: ONLINE";
-                await _telegramService.SendTextMessageAsync(chatId, statusText);
+
+                receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Queue Dequeue operation: ${CostQueueOp:F8}";
+
+                await _telegramService.SendTextMessageAsync(chatId, statusText + receipt);
                 return;
             }
 
@@ -173,9 +204,39 @@ namespace DrillSergeantFunctions
                 string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, _lastGeneratedScript);
                 wavFilePath = SignBlobUrlIfPrivate(wavFilePath);
                 var audioLogs = await _telegramService.SendAudioMessageAsync(_lastGeneratedScript, wavFilePath, chatId);
+
+                // Log speak command transactions
+                await _billingService.LogTransactionAsync("Process Speak Command", "Telegram Webhook Compute", 0.0, "Processed speak command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued speak request", 1);
+                await _billingService.LogTransactionAsync("Audio Upload", "Azure Blob Storage", CostBlobUpload, "Uploaded morning brief audio", 1);
+                await _billingService.LogTransactionAsync("Blob SAS Signature", "Azure Blob Storage", CostBlobRead, "Signed blob URL with SAS token", 1);
+
+                double ttsCost = 0.0;
+                if (preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+                {
+                    ttsCost = _lastGeneratedScript.Length * CostAzureTtsChar;
+                    await _billingService.LogTransactionAsync("Azure Speech TTS", "Azure Cognitive Speech (TTS)", ttsCost, $"Generated Azure speech: {_lastGeneratedScript.Length} characters", _lastGeneratedScript.Length);
+                }
+                else
+                {
+                    await _billingService.LogTransactionAsync("Gemini Speech TTS", "Gemini Sadachbia Engine (TTS)", 0.0, $"Generated Gemini speech: {_lastGeneratedScript.Length} characters", 1);
+                }
+
+                double totalSpeakCost = (2 * CostQueueOp) + CostBlobUpload + CostBlobRead + ttsCost;
+
+                receipt = $"\n\n💸 **Transaction Cost**: ${totalSpeakCost:F8}\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Blob Upload (audio-briefs): ${CostBlobUpload:F8}\n" +
+                                 $"• Blob SAS Read: ${CostBlobRead:F8}\n" +
+                                 (preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase)
+                                     ? $"• Azure Speech Generation: ${ttsCost:F8} ({_lastGeneratedScript.Length} characters)\n"
+                                     : $"• Gemini Sadachbia Speech: $0.00000000 (Free developer API)\n");
+
                 if (audioLogs != null && audioLogs.Count > 0)
                 {
-                    var logsMessage = "🔧 Audio pipeline logs:\n" + string.Join("\n", audioLogs);
+                    var logsMessage = "🔧 Audio pipeline logs:\n" + string.Join("\n", audioLogs) + receipt;
                     await _telegramService.SendTextMessageAsync(chatId, logsMessage);
                 }
                 return;
@@ -188,16 +249,33 @@ namespace DrillSergeantFunctions
             };
 
             _logger.LogInformation("Calling Drill Sergeant Agent...");
-            string drillSergeantOutput = await CallAgentAsync(history);
+            var agentResult = await CallAgentAsync(history);
+            string drillSergeantOutput = agentResult.Text;
+            int inputTokens = agentResult.InputTokens;
+            int outputTokens = agentResult.OutputTokens;
             
             _lastGeneratedScript = drillSergeantOutput;
 
+            double openaiCost = (inputTokens * CostOpenAIInputPerToken) + (outputTokens * CostOpenAIOutputPerToken);
+            double totalScriptCost = (2 * CostQueueOp) + openaiCost;
+
+            // Log prompt generation transactions
+            await _billingService.LogTransactionAsync("Process Motivation Command", "Telegram Webhook Compute", 0.0, "Processed motivation prompt", 1);
+            await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued motivation request", 1);
+            await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", openaiCost, $"Prompt: {inputTokens} input, {outputTokens} output tokens", inputTokens + outputTokens);
+
+            receipt = $"\n\n💸 **Transaction Cost**: ${totalScriptCost:F8}\n" +
+                             $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                             $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                             $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
+                             $"• OpenAI LLM Completion: ${openaiCost:F8} (Input: {inputTokens}, Output: {outputTokens})";
+
             _logger.LogInformation("Drill Sergeant script generated. Saving in memory and returning text.");
-            string responseText = $"[MOTIVATION SCRIPT GENERATED]\n\n{drillSergeantOutput}\n\nTo listen to this brief, reply with /speak";
+            string responseText = $"[MOTIVATION SCRIPT GENERATED]\n\n{drillSergeantOutput}\n\nTo listen to this brief, reply with /speak" + receipt;
             await _telegramService.SendTextMessageAsync(chatId, responseText);
         }
 
-        private async Task<string> CallAgentAsync(List<ChatMessage> history)
+        private async Task<(string Text, int InputTokens, int OutputTokens)> CallAgentAsync(List<ChatMessage> history)
         {
             var options = new ChatCompletionOptions();
             foreach (var tool in _tools)
@@ -208,6 +286,9 @@ namespace DrillSergeantFunctions
             var responseResult = await _chatClient.CompleteChatAsync(history, options);
             var response = responseResult.Value;
 
+            int inputTokens = response.Usage?.InputTokenCount ?? 0;
+            int outputTokens = response.Usage?.OutputTokenCount ?? 0;
+
             if (response.ToolCalls.Count > 0)
             {
                 var toolCall = response.ToolCalls[0];
@@ -216,7 +297,7 @@ namespace DrillSergeantFunctions
                     var argumentsDict = JsonSerializer.Deserialize<Dictionary<string, object>>(toolCall.FunctionArguments.ToString());
                     if (argumentsDict != null && argumentsDict.TryGetValue("transcript", out var transcriptObj))
                     {
-                        return transcriptObj.ToString() ?? "";
+                        return (transcriptObj.ToString() ?? "", inputTokens, outputTokens);
                     }
                 }
                 catch { }
@@ -224,9 +305,9 @@ namespace DrillSergeantFunctions
 
             if (response.Content.Count > 0)
             {
-                return response.Content[0].Text;
+                return (response.Content[0].Text, inputTokens, outputTokens);
             }
-            return "";
+            return ("", inputTokens, outputTokens);
         }
 
         private async Task<string> CallMcpTtsToolAsync(string preferredProvider, string transcript)
