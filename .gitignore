@@ -265,3 +265,12 @@ __pycache__/
 
 # Visual Studio Code
 .vscode/
+
+# Temporary troubleshoot/log dumps
+*.zip
+*_extracted/
+extracted_logs*/
+test_extract/
+docker_logs.txt
+git_log_files.txt
+publish.zip
