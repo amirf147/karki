@@ -9,16 +9,14 @@ This document provides a deep architectural analysis of the **Drill Sergeant Act
 **Goal:** Map the physical coupling, service boundaries, and namespace hierarchies.
 
 **Analytical Summary:**
-The core module is the `DrillSergeantAgent` C# console application, acting as the central orchestrator. It is tightly coupled to Azure OpenAI's SDK (`ChatClient`) for LLM interactions and relies on Azure Identity for secure authentication (`DefaultAzureCredential`). A critical service boundary exists between the agent and the Text-to-Speech (TTS) generation layer: the agent delegates TTS via an authenticated HTTP POST over the Model Context Protocol (MCP) to an external public endpoint hosted on the internet via **ngrok**. The ngrok cloud service tunnels this traffic down to the local machine where the `csharp-tts-tool` MCP server is listening on `http://localhost:5000`. This MCP server acts as an ASP.NET Core API wrapper that further delegates generation to either Google Gemini or Azure Cognitive Services. The system also relies heavily on local file I/O for saving the resulting audio and utilizes native Windows APIs (`System.Media`) within the TTS tool to auto-play it. 
+The core module is the `DrillSergeantFunctions` C# serverless application (Azure Function), acting as the central orchestrator. It is tightly coupled to Azure OpenAI's SDK (`ChatClient`) for LLM interactions and relies on Azure Identity for secure authentication (`DefaultAzureCredential`). A critical service boundary exists between the agent and the Text-to-Speech (TTS) generation layer: the agent delegates TTS via an authenticated HTTP POST over the Model Context Protocol (MCP) to an external cloud endpoint hosted on Azure App Services (`app-drillsergeant-tts-7626`). This MCP server acts as an ASP.NET Core API wrapper that further delegates generation to either Google Gemini or Azure Cognitive Services. The system also relies on cloud blob storage for saving the resulting audio.
 
 **Diagram:**
 ```mermaid
 graph TD
     User["User / Scheduler"] -->|"TriggerPayload (JSON)"| Program["Program.cs (Main Entry)"]
     Program -->|"Dependency Injection"| Telegram["TelegramServiceStub (ITelegramService)"]
-    Program -->|"HTTP POST (X-API-Key)"| NgrokCloud["ngrok Cloud Service (Internet)"]
-    NgrokCloud -->|"Secure Tunnel"| NgrokLocal["ngrok Local Daemon"]
-    NgrokLocal -->|"Localhost Port Forward"| MCP["Local MCP Server (csharp-tts-tool)"]
+    Program -->|"HTTP POST (X-API-Key)"| MCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
     Program -->|"Azure.Identity Token"| AzureOpenAI["Azure OpenAI Service (gpt-4.1-nano)"]
     Program -->|"File I/O"| LocalFiles["Local File System (.env, prompts)"]
     
@@ -97,7 +95,7 @@ stateDiagram-v2
 **Goal:** Illustrate the runtime execution of the system's primary entry point or main "Happy Path".
 
 **Analytical Summary:**
-The sequence involves calling the public ngrok tunnel URL endpoint over an authenticated REST endpoint. The Drill Sergeant app parses its payload and obtains the generated transcript from Azure OpenAI. It then invokes a POST request against the public ngrok endpoint (which forwards to `http://localhost:5000/mcp/execute`) with an `X-API-Key` header and the JSON payload specifying the tool. The local ngrok daemon receives the tunneled payload and routes it to the local Kestrel instance. The MCP tool resolves the TTS externally, saves the `.wav` to disk, plays the audio if running on Windows, and returns the result and server logs back to the Drill Sergeant agent. The sequence finishes with a notification dispatch.
+The sequence involves calling the cloud App Service URL endpoint over an authenticated REST endpoint. The Drill Sergeant app parses its payload from the queue and obtains the generated transcript from Azure OpenAI. It then invokes a POST request against the cloud MCP endpoint (e.g., `https://app-drillsergeant-tts-[rand].azurewebsites.net/mcp/execute`) with an `X-API-Key` header and the JSON payload specifying the tool. The MCP tool resolves the TTS externally, saves the `.wav` to blob storage temporarily, and returns the result and server logs back to the Drill Sergeant agent. The sequence finishes with edge transcoding via ffmpeg and a notification dispatch via Telegram.
 
 **Diagram:**
 ```mermaid
@@ -105,17 +103,15 @@ sequenceDiagram
     participant User as "User / Scheduler"
     participant Entry as "Program.cs (Main)"
     participant Agent as "Azure OpenAI (ChatClient)"
-    participant Ngrok as "ngrok Cloud Tunnel"
-    participant MCP as "Local MCP Server (csharp-tts-tool)"
+    participant MCP as "Cloud MCP Server (app-drillsergeant-tts-7626)"
     participant TTSProvider as "Azure / Gemini External API"
-    participant Telegram as "TelegramServiceStub"
+    participant Telegram as "TelegramService"
     
-    User->>Entry: "Execute with JSON Payload"
+    User->>Entry: "Webhook to Queue Execution"
     Entry->>Agent: "CallAgentAsync(Prompt)"
     Agent-->>Entry: "Return Transcript"
     
-    Entry->>Ngrok: "POST /mcp/execute (via public ngrok URL with X-API-Key)"
-    Ngrok->>MCP: "Securely forward to http://localhost:5000/mcp/execute"
+    Entry->>MCP: "POST /mcp/execute (via Cloud URL with X-API-Key)"
     
     Note right of MCP: "MCP Server Validates Key & Routes Request"
     MCP->>TTSProvider: "Generate Audio (Speech SDK / HTTP Post)"

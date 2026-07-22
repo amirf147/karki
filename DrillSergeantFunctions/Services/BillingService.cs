@@ -47,8 +47,6 @@ namespace DrillSergeantFunctions.Services
             try
             {
                 var containerClient = new BlobContainerClient(_storageConnectionString, _ledgerContainer);
-                await containerClient.CreateIfNotExistsAsync();
-
                 var blobClient = containerClient.GetBlobClient(_ledgerBlob);
                 List<LedgerTransaction> transactions = new();
 
