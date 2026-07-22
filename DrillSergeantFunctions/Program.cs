@@ -17,6 +17,7 @@ builder.Services.AddOpenTelemetry()
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<DrillSergeantFunctions.Services.ITelegramService, DrillSergeantFunctions.Services.TelegramService>();
 builder.Services.AddSingleton<DrillSergeantFunctions.Services.IBillingService, DrillSergeantFunctions.Services.BillingService>();
+builder.Services.AddSingleton<DrillSergeantFunctions.Services.IScoutService, DrillSergeantFunctions.Services.RssScoutService>();
 builder.Services.AddSingleton<DrillSergeantFunctions.AgentOrchestrator>();
 
 var host = builder.Build();

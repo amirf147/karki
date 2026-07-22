@@ -23,6 +23,7 @@ namespace DrillSergeantFunctions
         private readonly ILogger<AgentOrchestrator> _logger;
         private readonly ITelegramService _telegramService;
         private readonly IBillingService _billingService;
+        private readonly IScoutService _scoutService;
         private readonly HttpClient _httpClient;
         private readonly string _azureOpenAIEndpoint;
         private readonly string _azureOpenAIDeployment;
@@ -41,11 +42,12 @@ namespace DrillSergeantFunctions
         private const double CostBlobRead = 0.0000004;
         private const double CostAzureTtsChar = 0.000016;
 
-        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IScoutService scoutService, IConfiguration config, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
             _telegramService = telegramService;
             _billingService = billingService;
+            _scoutService = scoutService;
             _httpClient = httpClientFactory.CreateClient();
 
             _azureOpenAIEndpoint = config["AZURE_OPENAI_ENDPOINT"];
@@ -188,6 +190,43 @@ namespace DrillSergeantFunctions
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}";
 
                 await _telegramService.SendTextMessageAsync(chatId, statusText + receipt);
+                return;
+            }
+
+            if (msgLower == "/scout" || msgLower == "scout")
+            {
+                _logger.LogInformation("Scout request received from Chat ID: {ChatId}", chatId);
+
+                await _billingService.LogTransactionAsync("Process Scout Command", "Telegram Webhook Compute", 0.0, "Processed scout command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued scout request", 1);
+
+                string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
+
+                List<ChatMessage> scoutHistory = new List<ChatMessage>
+                {
+                    new SystemChatMessage("You are a Scout. Summarize these 3 job postings in 2 short, punchy sentences."),
+                    new UserChatMessage(rawIntel)
+                };
+
+                _logger.LogInformation("Calling OpenAI to summarize scout intel...");
+                var scoutResult = await CallAgentAsync(scoutHistory);
+                string summary = scoutResult.Text;
+                int scoutInputTokens = scoutResult.InputTokens;
+                int scoutOutputTokens = scoutResult.OutputTokens;
+
+                double scoutOpenAiCost = (scoutInputTokens * CostOpenAIInputPerToken) + (scoutOutputTokens * CostOpenAIOutputPerToken);
+                double totalCost = (2 * CostQueueOp) + scoutOpenAiCost;
+
+                await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", scoutOpenAiCost, $"Scout prompt: {scoutInputTokens} input, {scoutOutputTokens} output tokens", scoutInputTokens + scoutOutputTokens);
+
+                receipt = $"\n\n💸 **Transaction Cost**: ${totalCost:F8}\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
+                                 $"• OpenAI LLM Completion: ${scoutOpenAiCost:F8} (Input: {scoutInputTokens}, Output: {scoutOutputTokens})";
+
+                string scoutResponse = $"📡 **[SCOUT SUMMARY]**\n\n{summary}\n\n{rawIntel}" + receipt;
+                await _telegramService.SendTextMessageAsync(chatId, scoutResponse);
                 return;
             }
 
