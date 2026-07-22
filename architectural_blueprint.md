@@ -207,7 +207,7 @@ graph TD
         Worker["AgentWorkerFunction"] --> Orchestrator["AgentOrchestrator"]
         Orchestrator --> Scout["RssScoutService (IScoutService) [NEW MVP]"]
         Scout -->|"HTTP GET (Public RSS)"| ExternalRSS["External RSS Feed (Job Board / HackerNews / News)"]
-        Scout -->>|"Return RAW_MARKET_INTEL"| Orchestrator
+        Scout -->|"Return RAW_MARKET_INTEL"| Orchestrator
         Orchestrator -->|"Merged Prompt (Drill Prompt + Scout Intel)"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
     end
     
