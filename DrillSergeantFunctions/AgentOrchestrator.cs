@@ -24,6 +24,7 @@ namespace DrillSergeantFunctions
         private readonly ITelegramService _telegramService;
         private readonly IBillingService _billingService;
         private readonly IScoutService _scoutService;
+        private readonly IWedgeStrategistService _wedgeStrategistService;
         private readonly HttpClient _httpClient;
         private readonly string _azureOpenAIEndpoint;
         private readonly string _azureOpenAIDeployment;
@@ -34,6 +35,7 @@ namespace DrillSergeantFunctions
         private readonly List<ChatTool> _tools = new();
         private readonly string _storageConnectionString;
         private static string _lastGeneratedScript = "";
+        private const string MockCandidateProfile = "Backend C# Developer, heavily focused on Azure Serverless, Agentic AI pipelines, and API decoupling.";
 
         private const double CostOpenAIInputPerToken = 0.00000015;
         private const double CostOpenAIOutputPerToken = 0.00000060;
@@ -42,12 +44,13 @@ namespace DrillSergeantFunctions
         private const double CostBlobRead = 0.0000004;
         private const double CostAzureTtsChar = 0.000016;
 
-        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IScoutService scoutService, IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IScoutService scoutService, IWedgeStrategistService wedgeStrategistService, IConfiguration config, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
             _telegramService = telegramService;
             _billingService = billingService;
             _scoutService = scoutService;
+            _wedgeStrategistService = wedgeStrategistService;
             _httpClient = httpClientFactory.CreateClient();
 
             _azureOpenAIEndpoint = config["AZURE_OPENAI_ENDPOINT"];
@@ -227,6 +230,39 @@ namespace DrillSergeantFunctions
 
                 string scoutResponse = $"📡 **[SCOUT SUMMARY]**\n\n{summary}\n\n{rawIntel}" + receipt;
                 await _telegramService.SendTextMessageAsync(chatId, scoutResponse);
+                return;
+            }
+
+            if (msgLower == "/plan" || msgLower == "plan" || msgLower == "/wedge")
+            {
+                _logger.LogInformation("Plan request received from Chat ID: {ChatId}", chatId);
+
+                await _billingService.LogTransactionAsync("Process Plan Command", "Telegram Webhook Compute", 0.0, "Processed plan command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued plan request", 1);
+
+                _logger.LogInformation("Fetching Scout RSS intel for strategy generation...");
+                string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
+
+                _logger.LogInformation("Calling TacticalWedgeService...");
+                var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, MockCandidateProfile);
+
+                string strategyText = wedgeResult.StrategyText;
+                int planInputTokens = wedgeResult.InputTokens;
+                int planOutputTokens = wedgeResult.OutputTokens;
+
+                double planOpenAiCost = (planInputTokens * CostOpenAIInputPerToken) + (planOutputTokens * CostOpenAIOutputPerToken);
+                double totalPlanCost = (2 * CostQueueOp) + planOpenAiCost;
+
+                await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", planOpenAiCost, $"Wedge Strategist prompt: {planInputTokens} input, {planOutputTokens} output tokens", planInputTokens + planOutputTokens);
+
+                receipt = $"\n\n💸 **Transaction Cost**: ${totalPlanCost:F8}\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                                 $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
+                                 $"• OpenAI LLM Completion: ${planOpenAiCost:F8} (Input: {planInputTokens}, Output: {planOutputTokens})";
+
+                string planResponse = $"🎯 **[TACTICAL WEDGE STRATEGY]**\n\n{strategyText}\n\n📋 **Target Profile**: {MockCandidateProfile}" + receipt;
+                await _telegramService.SendTextMessageAsync(chatId, planResponse);
                 return;
             }
 
