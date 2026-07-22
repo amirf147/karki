@@ -1,139 +1,225 @@
 # Drill Sergeant Activity Tracker - Architectural Blueprint
 
-This document provides a deep architectural analysis of the **Drill Sergeant Activity Tracker** based on the current active workspace, including the newly resolved context of its external TTS Tool Provider / MCP Server (`csharp-tts-tool`).
+This document provides a deep, single-source-of-truth architectural analysis of the **Drill Sergeant Activity Tracker** system, covering current production components, service boundaries, data flows, and the upcoming **Scout Agent MVP Integration**.
 
 ---
 
-## VIEW 1: The Structural & Dependency View
+## VIEW 1: Structural & Dependency View (Current Production Architecture)
 
-**Goal:** Map the physical coupling, service boundaries, and namespace hierarchies.
+**Goal:** Map physical coupling, service boundaries, cloud resources, and namespace hierarchies.
 
 **Analytical Summary:**
-The core module is the `DrillSergeantFunctions` C# serverless application (Azure Function), acting as the central orchestrator. It is tightly coupled to Azure OpenAI's SDK (`ChatClient`) for LLM interactions and relies on Azure Identity for secure authentication (`DefaultAzureCredential`). A critical service boundary exists between the agent and the Text-to-Speech (TTS) generation layer: the agent delegates TTS via an authenticated HTTP POST over the Model Context Protocol (MCP) to an external cloud endpoint hosted on Azure App Services (`app-drillsergeant-tts-7626`). This MCP server acts as an ASP.NET Core API wrapper that further delegates generation to either Google Gemini or Azure Cognitive Services. The system also relies on cloud blob storage for saving the resulting audio.
+- **Serverless Host (`func-drillsergeant-7626`)**: Built on .NET 10 Isolated Worker on an Azure App Service Plan (`plan-drillsergeant`, F1 Free Tier, Linux container).
+  - **Ingestion**: `TelegramWebhookFunction.cs` receives webhooks over HTTP, enqueues base64 JSON payloads to `telegram-messages` queue in `stdrillsergeant7626`, and immediately returns HTTP `200 OK`.
+  - **Orchestration**: `AgentWorkerFunction.cs` dequeues messages and delegates execution to `AgentOrchestrator.cs`.
+  - **LLM Client**: Azure OpenAI SDK (`ChatClient`) targeting `gpt-4.1-nano` (`drill-sergeant-resource`), authenticated securely via `DefaultAzureCredential` / Key Vault (`kv-drillsergeant-7626`).
+  - **Delivery**: `TelegramService.cs` downloads generated `.wav` files via temporary SAS token from `stdrillsergeant7626` blob storage, transcodes `.wav` to `.ogg` OPUS format via an in-container `ffmpeg` subprocess, and dispatches native voice notes to Telegram (`sendVoice`).
+- **Cloud MCP TTS Server (`app-drillsergeant-tts-7626`)**: Containerized C# ASP.NET Core minimal API hosted on Azure App Services exposing `POST /mcp/execute` with `X-API-Key` authentication.
+  - **Dual TTS Engines**: Delegates to **Google Gemini API** (`gemini-2.5-flash-preview-tts` Sadachbia voice, supporting inline emotional cues like `[shouting]`, `[pause]`) or **Azure Cognitive Services Speech** (`en-US-AvaMultilingualNeural`).
 
 **Diagram:**
 ```mermaid
 graph TD
-    User["User / Scheduler"] -->|"TriggerPayload (JSON)"| Program["Program.cs (Main Entry)"]
-    Program -->|"Dependency Injection"| Telegram["TelegramServiceStub (ITelegramService)"]
-    Program -->|"HTTP POST (X-API-Key)"| MCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
-    Program -->|"Azure.Identity Token"| AzureOpenAI["Azure OpenAI Service (gpt-4.1-nano)"]
-    Program -->|"File I/O"| LocalFiles["Local File System (.env, prompts)"]
+    User["Telegram App User"] -->|"HTTP POST /telegram/webhook"| Webhook["TelegramWebhookFunction (HTTP Trigger)"]
+    Webhook -->|"Enqueue JSON Payload"| Queue["Azure Storage Queue (telegram-messages)"]
+    Queue -->|"Queue Trigger Wake-Up"| Worker["AgentWorkerFunction"]
     
-    MCP -->|"HTTP POST"| GeminiTTS["Google Gemini API (gemini-2.5-flash-preview-tts)"]
-    MCP -->|"Speech SDK (TCP)"| AzureTTS["Azure Cognitive Services Speech"]
-    MCP -->|"File I/O"| LocalWAV["Local .wav Audio Files"]
-    MCP -->|"System.Media.SoundPlayer"| WindowsAudio["Windows Audio Playback"]
+    Worker -->|"ProcessUserRequestAsync()"| Orchestrator["AgentOrchestrator"]
+    Orchestrator -->|"DefaultAzureCredential"| KeyVault["Azure Key Vault (kv-drillsergeant-7626)"]
+    Orchestrator -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI["Azure OpenAI Service (gpt-4.1-nano)"]
+    Orchestrator -->|"HTTP POST /mcp/execute (X-API-Key)"| CloudMCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
+    
+    CloudMCP -->|"HTTP POST"| GeminiTTS["Google Gemini API (gemini-2.5-flash-preview-tts)"]
+    CloudMCP -->|"Speech SDK (TCP)"| AzureTTS["Azure Speech API (en-US-AvaMultilingualNeural)"]
+    CloudMCP -->|"Upload .wav"| BlobStorage["Azure Blob Storage (stdrillsergeant7626)"]
+    
+    Orchestrator -->|"Generate 10-Min SAS Token"| BlobStorage
+    Orchestrator -->|"SendAudioMessageAsync(SAS_URL)"| TelegramService["TelegramService (ITelegramService)"]
+    TelegramService -->|"Subprocess ffmpeg (.wav to .ogg OPUS)"| FFmpeg["In-Container ffmpeg"]
+    TelegramService -->|"HTTP POST /bot{token}/sendVoice"| TelegramAPI["Telegram Bot API"]
+    TelegramAPI -->|"Native Voice Note"| User
 ```
 
 ---
 
-## VIEW 2: The State & Lifecycle View
+## VIEW 2: State & Lifecycle View
 
-**Goal:** Track the behavioral lifecycle of the system's most critical data structures or core operational agent.
+**Goal:** Track the behavioral lifecycle of the system's core operational agents and trigger routing.
 
 **Analytical Summary:**
-The lifecycle of `Program.cs` is strictly linear and ephemeral, running per invocation and terminating immediately after processing. The system starts in an `Initialization` state, loading environment variables and setting up DI. It transitions to `Payload Parsing` to handle the `TriggerPayload`. It enters either `scheduled_handoff` or `user_request` processing flows. The agent reaches the `TTS Generation` state by passing a transcript to the local MCP server. Here, the system expects a success/failure text response from the MCP, along with the audio file written to disk. Finally, it proceeds to the `Notification Dispatch` phase before cleanly exiting.
+The lifecycle of `AgentWorkerFunction` is event-driven and decoupled from HTTP timeouts. Incoming webhooks yield an immediate `200 OK` after queue submission. The worker function wakes up upon queue ingestion, parses the JSON payload, checks for status commands (`/status`, `hello`) or billing queries (`/costs`), and routes operational requests to `AgentOrchestrator.cs`. During scheduled handoffs or briefing triggers, scout intel payload data is injected prior to LLM synthesis. The generated transcript is passed over MCP to synthesize audio, saved to Blob Storage under a signed SAS URL, transcoded to OGG OPUS via local `ffmpeg`, and dispatched via Telegram before terminating.
 
 **Diagram:**
 ```mermaid
 stateDiagram-v2
-    [*] --> Initialization : "App Started"
+    [*] --> WebhookIngestion : "Telegram Webhook Received"
     
-    state "Initialization" as Initialization
-    state "Payload Parsing" as ParsingPayload
+    state "Webhook Ingestion" as WebhookIngestion
+    state "Queue Processing" as QueueProcessing
+    state "Routing & Intercept" as Routing
     state "Error Handling" as ErrorHandling
-    state "Routing" as Routing
+    
     state "Scheduled Handoff Flow" as ProcessScheduledHandoff {
-        [*] --> DrillSergeantPhase
+        [*] --> ScoutIntelFetch : "Trigger Scout MVP (RssScoutService)"
+        state "Scout Intel Fetch" as ScoutIntelFetch
         state "Drill Sergeant Phase" as DrillSergeantPhase
-        state "Check Scout Data" as CheckScoutData
-        state "Wedge Strategist Phase" as WedgeStrategistPhase
         state "Output Merge" as OutputMerge
         
-        DrillSergeantPhase --> CheckScoutData
-        CheckScoutData --> WedgeStrategistPhase : "ScoutDataIncluded == true"
-        CheckScoutData --> OutputMerge : "ScoutDataIncluded == false"
-        WedgeStrategistPhase --> OutputMerge
+        ScoutIntelFetch --> DrillSergeantPhase : "Inject RAW_MARKET_INTEL into Prompt"
+        DrillSergeantPhase --> OutputMerge
     }
     
     state "User Request Flow" as ProcessUserRequest {
-        [*] --> UserDrillSergeantPhase
+        [*] --> StatusCheckIntercept
+        state "Status Check / Costs Intercept" as StatusCheckIntercept
         state "User Drill Sergeant Phase" as UserDrillSergeantPhase
+        
+        StatusCheckIntercept --> UserDrillSergeantPhase : "Standard Prompt"
+        StatusCheckIntercept --> FastTextReply : "Matched /status or /costs"
     }
     
-    state "TTS Generation (via MCP)" as TTSGeneration
+    state "TTS Generation (via Cloud MCP)" as TTSGeneration
+    state "Blob Storage & SAS Token Signing" as BlobStorageSigning
+    state "FFmpeg Edge Transcoding (.wav -> .ogg)" as FFmpegTranscode
     state "Notification Dispatch" as NotificationDispatch
     state "Termination" as Termination
 
-    Initialization --> ParsingPayload : "Config & Prompts Loaded"
-    Initialization --> ErrorHandling : "Missing Env/Config"
-
-    ParsingPayload --> Routing : "Deserialize TriggerPayload"
-    ParsingPayload --> ErrorHandling : "Invalid JSON / Missing File"
+    WebhookIngestion --> QueueProcessing : "Push to telegram-messages Queue"
+    QueueProcessing --> Routing : "Dequeue Payload"
+    QueueProcessing --> ErrorHandling : "Invalid Payload"
 
     Routing --> ProcessScheduledHandoff : "TriggerType == scheduled_handoff"
     Routing --> ProcessUserRequest : "TriggerType == user_request"
-    Routing --> ErrorHandling : "Unknown TriggerType"
 
     ProcessScheduledHandoff --> TTSGeneration : "Combined Transcript"
-    ProcessUserRequest --> TTSGeneration : "Drill Sergeant Transcript"
+    UserDrillSergeantPhase --> TTSGeneration : "Drill Sergeant Transcript"
 
-    TTSGeneration --> NotificationDispatch : "MCP Return Success (.wav path)"
-    TTSGeneration --> NotificationDispatch : "MCP Return Error (Fallback dummy.wav)"
+    TTSGeneration --> BlobStorageSigning : "MCP Returns .wav Payload"
+    BlobStorageSigning --> FFmpegTranscode : "Download .wav via 10-Min SAS URL"
+    FFmpegTranscode --> NotificationDispatch : "Transcoded .ogg Voice Payload"
+    
+    FastTextReply --> NotificationDispatch : "Immediate Text Reply (Bypasses LLM/TTS)"
 
-    NotificationDispatch --> Termination : "Audio Logged/Sent"
-
-    ErrorHandling --> [*] : "Environment.Exit(1)"
-    Termination --> [*] : "Environment.Exit(0)"
+    NotificationDispatch --> Termination : "Telegram sendVoice Delivered"
+    ErrorHandling --> [*] : "Logged & Discarded"
+    Termination --> [*] : "Worker Idle / Await Next Item"
 ```
 
 ---
 
-## VIEW 3: The Execution & Sequence View
+## VIEW 3: Execution & Sequence View (Hot Path Execution)
 
-**Goal:** Illustrate the runtime execution of the system's primary entry point or main "Happy Path".
+**Goal:** Illustrate runtime execution from Telegram message webhook ingestion to native voice note delivery.
 
 **Analytical Summary:**
-The sequence involves calling the cloud App Service URL endpoint over an authenticated REST endpoint. The Drill Sergeant app parses its payload from the queue and obtains the generated transcript from Azure OpenAI. It then invokes a POST request against the cloud MCP endpoint (e.g., `https://app-drillsergeant-tts-[rand].azurewebsites.net/mcp/execute`) with an `X-API-Key` header and the JSON payload specifying the tool. The MCP tool resolves the TTS externally, saves the `.wav` to blob storage temporarily, and returns the result and server logs back to the Drill Sergeant agent. The sequence finishes with edge transcoding via ffmpeg and a notification dispatch via Telegram.
+The sequence involves an asynchronous, two-stage process. Stage 1 catches the inbound message in `TelegramWebhookFunction.cs`, pushes it to `telegram-messages`, and returns HTTP `200 OK` to Telegram within milliseconds. Stage 2 triggers `AgentWorkerFunction.cs` off the queue. The orchestrator prompts Azure OpenAI (`gpt-4.1-nano`), receives the drill sergeant script, posts to the cloud MCP server (`app-drillsergeant-tts-7626`), uploads the `.wav` to private Blob Storage (`stdrillsergeant7626`), generates a transient 10-minute SAS Token URL, and passes it to `TelegramService.cs`. The service downloads the `.wav`, executes `ffmpeg -c:a libopus` to create a `.ogg` file in `/tmp/`, and dispatches it via `api.telegram.org/bot{token}/sendVoice`.
 
 **Diagram:**
 ```mermaid
 sequenceDiagram
-    participant User as "User / Scheduler"
-    participant Entry as "Program.cs (Main)"
-    participant Agent as "Azure OpenAI (ChatClient)"
-    participant MCP as "Cloud MCP Server (app-drillsergeant-tts-7626)"
-    participant TTSProvider as "Azure / Gemini External API"
-    participant Telegram as "TelegramService"
+    autonumber
+    actor User as Telegram User
+    participant Webhook as TelegramWebhookFunction
+    participant Queue as Storage Queue (telegram-messages)
+    participant Worker as AgentWorkerFunction
+    participant Orchestrator as AgentOrchestrator
+    participant AzureOpenAI as Azure OpenAI (gpt-4.1-nano)
+    participant CloudMCP as MCP TTS Server (App Service)
+    participant BlobStorage as Azure Blob Storage
+    participant TelegramService as TelegramService (ffmpeg)
+    participant TelegramAPI as Telegram Bot API
     
-    User->>Entry: "Webhook to Queue Execution"
-    Entry->>Agent: "CallAgentAsync(Prompt)"
-    Agent-->>Entry: "Return Transcript"
+    User->>Webhook: HTTP POST /telegram/webhook (chat_id, text)
+    Webhook->>Queue: Enqueue Base64 JSON
+    Webhook-->>User: HTTP 200 OK (Immediate response)
     
-    Entry->>MCP: "POST /mcp/execute (via Cloud URL with X-API-Key)"
+    Queue->>Worker: Trigger on new item
+    Worker->>Orchestrator: ProcessUserRequestAsync(text, chatId)
     
-    Note right of MCP: "MCP Server Validates Key & Routes Request"
-    MCP->>TTSProvider: "Generate Audio (Speech SDK / HTTP Post)"
-    TTSProvider-->>MCP: "Return Audio Bytes"
+    Orchestrator->>AzureOpenAI: ChatClient.CompleteChatAsync(drill_prompt + user_text)
+    AzureOpenAI-->>Orchestrator: Return Generated Transcript
     
-    MCP->>MCP: "Save .wav to AppContext.BaseDirectory"
+    Orchestrator->>CloudMCP: POST /mcp/execute (X-API-Key, transcript)
+    Note over CloudMCP: Synthesizes Speech via Gemini or Azure Speech SDK
+    CloudMCP-->>Orchestrator: Return .wav audio bytes / URI
     
-    opt "IsWindows()"
-        MCP->>MCP: "System.Media.SoundPlayer.PlaySync()"
-    end
+    Orchestrator->>BlobStorage: Upload .wav (PublicAccessType.None)
+    BlobStorage-->>Orchestrator: Return Blob Client
+    Orchestrator->>Orchestrator: Sign 10-Min SAS Token URL (BlobSasPermissions.Read)
     
-    MCP-->>Entry: "Return JSON (Result Text + Diagnostic Logs)"
-    
-    Entry->>Telegram: "SendAudioMessageAsync(Merged Transcript, WAV Path)"
-    Telegram-->>Entry: "Task.CompletedTask"
-    
-    Entry->>User: "Environment.Exit(0)"
+    Orchestrator->>TelegramService: SendAudioMessageAsync(transcript, SAS_URL)
+    TelegramService->>TelegramService: Download .wav from SAS URL to /tmp/
+    TelegramService->>TelegramService: Exec subprocess: ffmpeg -i input.wav -c:a libopus output.ogg
+    TelegramService->>TelegramAPI: POST api.telegram.org/bot{token}/sendVoice (output.ogg)
+    TelegramAPI-->>User: Deliver Native Voice Note
 ```
 
 ---
 
-## ❓ Architectural Unknowns
-*All previous unknowns related to `csharp-tts-tool` have been resolved.*
+## VIEW 4: Proposed Scout Agent MVP Integration (Agent 2 - The Horizon Scanner)
 
-1. **`ITelegramService` Production Resolution:** The only implementation of `ITelegramService` present in the `Services` directory is `TelegramServiceStub.cs`, which merely logs to the console. It is unclear if there is a separate repository module intended for production Telegram bot webhook handling, or if this system relies exclusively on console output.
+**Goal:** Provide the simplest, minimum viable product (MVP) design for Agent 2 (The Scout) without introducing complex web scrapers, browser automation, or costly third-party API dependencies.
+
+### 💡 MVP Design Strategy: The RSS Market Radar (`RssScoutService`)
+
+Rather than crawling unstructured websites or managing flaky HTML scrapers, the Scout MVP will use a lightweight, zero-dependency C# RSS/Atom feed reader (`RssScoutService` implementing `IScoutService`).
+
+#### 1. Target Data Source
+- **Target**: Easily queryable, public RSS feed (e.g. HackerNews RSS feed `https://news.ycombinator.com/rss`, YC Startup Jobs RSS, or Google News search RSS query for local Finnish tech/software job openings: `https://news.google.com/rss/search?q=Finland+software+jobs`).
+- **Rationale**: Standardized XML format, fast response times (<200ms), zero API keys required, zero scraping breakdown risks.
+
+#### 2. Component Implementation
+- **Class**: `RssScoutService : IScoutService` inside `DrillSergeantFunctions/Services/`.
+- **Interface**:
+  ```csharp
+  public interface IScoutService
+  {
+      Task<string> FetchLatestIntelAsync(int maxItems = 3);
+  }
+  ```
+- **Execution Flow**:
+  1. `RssScoutService` sends a simple `HttpClient` request to the target RSS URL.
+  2. Parses top 3–5 `<item>` elements using standard `System.Xml.Linq` (`XDocument`).
+  3. Formats an concise `RAW_MARKET_INTEL` text snippet:
+     ```text
+     [SCOUT INTEL BRIEF]
+     - Item 1: "Title" | Link: url
+     - Item 2: "Title" | Link: url
+     - Item 3: "Title" | Link: url
+     ```
+
+#### 3. Integration into Orchestrator
+- Registered in `Program.cs` via DI: `builder.Services.AddSingleton<IScoutService, RssScoutService>();`.
+- In `AgentOrchestrator.cs` (during morning briefing or scheduled execution):
+  ```csharp
+  string scoutIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
+  string combinedPrompt = $"{drillPrompt}\n\n[MARKET INTEL DATA INGESTED BY SCOUT AGENT]:\n{scoutIntel}";
+  ```
+- **Infrastructure Impact**: **Zero extra Azure services**, **zero additional cost**, fits directly into the existing Function App binary.
+
+---
+
+### Architectural Evolution Diagram (Post-Scout MVP)
+
+```mermaid
+graph TD
+    subgraph "Serverless Host: func-drillsergeant-7626"
+        Worker["AgentWorkerFunction"] --> Orchestrator["AgentOrchestrator"]
+        Orchestrator --> Scout["RssScoutService (IScoutService) [NEW MVP]"]
+        Scout -->|"HTTP GET (Public RSS)"| ExternalRSS["External RSS Feed (Job Board / HackerNews / News)"]
+        Scout -->>|"Return RAW_MARKET_INTEL"| Orchestrator
+        Orchestrator -->|"Merged Prompt (Drill Prompt + Scout Intel)"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+    end
+    
+    Orchestrator -->|"Synthesize Audio"| CloudMCP["app-drillsergeant-tts-7626"]
+    Orchestrator -->|"Dispatch Native Voice"| Telegram["Telegram Bot API"]
+```
+
+---
+
+## ❓ Architectural Status & Resolution Checklist
+
+- ✅ **Resolved**: `csharp-tts-tool` local ngrok tunnel replaced by cloud-hosted Azure App Service (`app-drillsergeant-tts-7626`).
+- ✅ **Resolved**: Production `ITelegramService` resolved by `TelegramService.cs` (with FFmpeg transcoding and SAS Token security).
+- ✅ **Resolved**: Dynamic `CreateIfNotExistsAsync` storage assertions refactored off hot paths to prevent chatty billing spikes.
+- ⏳ **Next Step**: Implement `RssScoutService` MVP in `DrillSergeantFunctions/Services/RssScoutService.cs` and wire into `AgentOrchestrator.cs`.
