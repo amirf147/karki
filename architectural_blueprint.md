@@ -1,6 +1,6 @@
 # Drill Sergeant Activity Tracker - Architectural Blueprint
 
-This document provides a deep, single-source-of-truth architectural analysis of the **Drill Sergeant Activity Tracker** system, covering current production components, service boundaries, data flows, and the upcoming **Scout Agent MVP Integration**.
+This document provides a deep, single-source-of-truth architectural analysis of the **Drill Sergeant Activity Tracker** system, covering current production components, 3-Agent Triad interactions, data flows, and the upcoming **Autonomous Multi-Agent Knowledge Store & Event-Driven Handoff Expansion**.
 
 ---
 
@@ -11,7 +11,11 @@ This document provides a deep, single-source-of-truth architectural analysis of 
 **Analytical Summary:**
 - **Serverless Host (`func-drillsergeant-7626`)**: Built on .NET 10 Isolated Worker on an Azure App Service Plan (`plan-drillsergeant`, F1 Free Tier, Linux container).
   - **Ingestion**: `TelegramWebhookFunction.cs` receives webhooks over HTTP, enqueues base64 JSON payloads to `telegram-messages` queue in `stdrillsergeant7626`, and immediately returns HTTP `200 OK`.
-  - **Orchestration**: `AgentWorkerFunction.cs` dequeues messages and delegates execution to `AgentOrchestrator.cs`.
+  - **Orchestration & Command Routing**: `AgentWorkerFunction.cs` dequeues messages and delegates to `AgentOrchestrator.cs`. Commands are parsed via robust token matching (`mainCmd` extraction stripping `@botname` suffixes).
+  - **The 3-Agent Triad Services**:
+    - **Agent 1 (The Drill Sergeant / Act)**: `AgentOrchestrator` prompts Azure OpenAI (`gpt-4.1-nano`) using `drill_prompt.md` to generate high-intensity motivational briefs.
+    - **Agent 2 (The Scout / Sense)**: `RssScoutService.cs` (`IScoutService`) live-fetches and parses RSS market intel feeds (`https://weworkremotely.com/categories/remote-programming-jobs.rss`) using native `XDocument` and `HttpClient`.
+    - **Agent 3 (The Tactical Wedge Strategist / Plan)**: `TacticalWedgeService.cs` (`IWedgeStrategistService`) dynamically ingests `RAW_MARKET_INTEL` from `IScoutService` + candidate profile, executing `wedge_prompt.md` to output 4-section Surgical MVP Plans.
   - **LLM Client**: Azure OpenAI SDK (`ChatClient`) targeting `gpt-4.1-nano` (`drill-sergeant-resource`), authenticated securely via `DefaultAzureCredential` / Key Vault (`kv-drillsergeant-7626`).
   - **Delivery**: `TelegramService.cs` downloads generated `.wav` files via temporary SAS token from `stdrillsergeant7626` blob storage, transcodes `.wav` to `.ogg` OPUS format via an in-container `ffmpeg` subprocess, and dispatches native voice notes to Telegram (`sendVoice`).
 - **Cloud MCP TTS Server (`app-drillsergeant-tts-7626`)**: Containerized C# ASP.NET Core minimal API hosted on Azure App Services exposing `POST /mcp/execute` with `X-API-Key` authentication.
@@ -21,98 +25,47 @@ This document provides a deep, single-source-of-truth architectural analysis of 
 ```mermaid
 graph TD
     User["Telegram App User"] -->|"HTTP POST /telegram/webhook"| Webhook["TelegramWebhookFunction (HTTP Trigger)"]
-    Webhook -->|"Enqueue JSON Payload"| Queue["Azure Storage Queue (telegram-messages)"]
+    Webhook -->|"Enqueue Base64 JSON Payload"| Queue["Azure Storage Queue (telegram-messages)"]
     Queue -->|"Queue Trigger Wake-Up"| Worker["AgentWorkerFunction"]
     
     Worker -->|"ProcessUserRequestAsync()"| Orchestrator["AgentOrchestrator"]
     Orchestrator -->|"DefaultAzureCredential"| KeyVault["Azure Key Vault (kv-drillsergeant-7626)"]
-    Orchestrator -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI["Azure OpenAI Service (gpt-4.1-nano)"]
-    Orchestrator -->|"HTTP POST /mcp/execute (X-API-Key)"| CloudMCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
     
+    subgraph "The 3-Agent Triad Services"
+        Orchestrator -->|"1. Act: General Chat / /speak"| Agent1["Agent 1: Drill Sergeant (drill_prompt.md)"]
+        Orchestrator -->|"2. Sense: /scout Command"| Agent2["Agent 2: RssScoutService (IScoutService)"]
+        Orchestrator -->|"3. Plan: /plan or /wedge Command"| Agent3["Agent 3: TacticalWedgeService (wedge_prompt.md)"]
+    end
+    
+    Agent2 -->|"HTTP GET (RSS Feed)"| ExternalRSS["WeWorkRemotely RSS Feed"]
+    Agent3 -->|"Live Ingestion of RSS Intel"| Agent2
+    
+    Agent1 -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+    Agent3 -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI
+    
+    Orchestrator -->|"HTTP POST /mcp/execute (X-API-Key)"| CloudMCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
     CloudMCP -->|"HTTP POST"| GeminiTTS["Google Gemini API (gemini-2.5-flash-preview-tts)"]
     CloudMCP -->|"Speech SDK (TCP)"| AzureTTS["Azure Speech API (en-US-AvaMultilingualNeural)"]
     CloudMCP -->|"Upload .wav"| BlobStorage["Azure Blob Storage (stdrillsergeant7626)"]
     
     Orchestrator -->|"Generate 10-Min SAS Token"| BlobStorage
     Orchestrator -->|"SendAudioMessageAsync(SAS_URL)"| TelegramService["TelegramService (ITelegramService)"]
-    TelegramService -->|"Subprocess ffmpeg (.wav to .ogg OPUS)"| FFmpeg["In-Container ffmpeg"]
+    TelegramService -->|"Subprocess ffmpeg (.wav -> .ogg OPUS)"| FFmpeg["In-Container ffmpeg"]
     TelegramService -->|"HTTP POST /bot{token}/sendVoice"| TelegramAPI["Telegram Bot API"]
-    TelegramAPI -->|"Native Voice Note"| User
+    TelegramAPI -->|"Native Voice Note / Text Reply"| User
 ```
 
 ---
 
-## VIEW 2: State & Lifecycle View
+## VIEW 2: Data Flow & Live Command Routing View
 
-**Goal:** Track the behavioral lifecycle of the system's core operational agents and trigger routing.
+**Goal:** Track exact execution pathways for each Telegram command (`/scout`, `/plan`, `/wedge`, `/speak`, `/costs`, `/status`, and general text messages).
 
-**Analytical Summary:**
-The lifecycle of `AgentWorkerFunction` is event-driven and decoupled from HTTP timeouts. Incoming webhooks yield an immediate `200 OK` after queue submission. The worker function wakes up upon queue ingestion, parses the JSON payload, checks for status commands (`/status`, `hello`) or billing queries (`/costs`), and routes operational requests to `AgentOrchestrator.cs`. During scheduled handoffs or briefing triggers, scout intel payload data is injected prior to LLM synthesis. The generated transcript is passed over MCP to synthesize audio, saved to Blob Storage under a signed SAS URL, transcoded to OGG OPUS via local `ffmpeg`, and dispatched via Telegram before terminating.
-
-**Diagram:**
-```mermaid
-stateDiagram-v2
-    [*] --> WebhookIngestion : "Telegram Webhook Received"
-    
-    state "Webhook Ingestion" as WebhookIngestion
-    state "Queue Processing" as QueueProcessing
-    state "Routing & Intercept" as Routing
-    state "Error Handling" as ErrorHandling
-    
-    state "Scheduled Handoff Flow" as ProcessScheduledHandoff {
-        [*] --> ScoutIntelFetch : "Trigger Scout MVP (RssScoutService)"
-        state "Scout Intel Fetch" as ScoutIntelFetch
-        state "Drill Sergeant Phase" as DrillSergeantPhase
-        state "Output Merge" as OutputMerge
-        
-        ScoutIntelFetch --> DrillSergeantPhase : "Inject RAW_MARKET_INTEL into Prompt"
-        DrillSergeantPhase --> OutputMerge
-    }
-    
-    state "User Request Flow" as ProcessUserRequest {
-        [*] --> StatusCheckIntercept
-        state "Status Check / Costs Intercept" as StatusCheckIntercept
-        state "User Drill Sergeant Phase" as UserDrillSergeantPhase
-        
-        StatusCheckIntercept --> UserDrillSergeantPhase : "Standard Prompt"
-        StatusCheckIntercept --> FastTextReply : "Matched /status or /costs"
-    }
-    
-    state "TTS Generation (via Cloud MCP)" as TTSGeneration
-    state "Blob Storage & SAS Token Signing" as BlobStorageSigning
-    state "FFmpeg Edge Transcoding (.wav -> .ogg)" as FFmpegTranscode
-    state "Notification Dispatch" as NotificationDispatch
-    state "Termination" as Termination
-
-    WebhookIngestion --> QueueProcessing : "Push to telegram-messages Queue"
-    QueueProcessing --> Routing : "Dequeue Payload"
-    QueueProcessing --> ErrorHandling : "Invalid Payload"
-
-    Routing --> ProcessScheduledHandoff : "TriggerType == scheduled_handoff"
-    Routing --> ProcessUserRequest : "TriggerType == user_request"
-
-    ProcessScheduledHandoff --> TTSGeneration : "Combined Transcript"
-    UserDrillSergeantPhase --> TTSGeneration : "Drill Sergeant Transcript"
-
-    TTSGeneration --> BlobStorageSigning : "MCP Returns .wav Payload"
-    BlobStorageSigning --> FFmpegTranscode : "Download .wav via 10-Min SAS URL"
-    FFmpegTranscode --> NotificationDispatch : "Transcoded .ogg Voice Payload"
-    
-    FastTextReply --> NotificationDispatch : "Immediate Text Reply (Bypasses LLM/TTS)"
-
-    NotificationDispatch --> Termination : "Telegram sendVoice Delivered"
-    ErrorHandling --> [*] : "Logged & Discarded"
-    Termination --> [*] : "Worker Idle / Await Next Item"
-```
-
----
-
-## VIEW 3: Execution & Sequence View (Hot Path Execution)
-
-**Goal:** Illustrate runtime execution from Telegram message webhook ingestion to native voice note delivery.
-
-**Analytical Summary:**
-The sequence involves an asynchronous, two-stage process. Stage 1 catches the inbound message in `TelegramWebhookFunction.cs`, pushes it to `telegram-messages`, and returns HTTP `200 OK` to Telegram within milliseconds. Stage 2 triggers `AgentWorkerFunction.cs` off the queue. The orchestrator prompts Azure OpenAI (`gpt-4.1-nano`), receives the drill sergeant script, posts to the cloud MCP server (`app-drillsergeant-tts-7626`), uploads the `.wav` to private Blob Storage (`stdrillsergeant7626`), generates a transient 10-minute SAS Token URL, and passes it to `TelegramService.cs`. The service downloads the `.wav`, executes `ffmpeg -c:a libopus` to create a `.ogg` file in `/tmp/`, and dispatches it via `api.telegram.org/bot{token}/sendVoice`.
+**Data Flow Summary:**
+1. **`/scout`**: `AgentOrchestrator` calls `_scoutService.FetchLatestIntelAsync(maxItems: 3)` -> Formats `RAW_MARKET_INTEL` -> Calls LLM to summarize into 2 punchy sentences -> Logs transaction cost to ledger -> Dispatches text report + raw RSS items to Telegram.
+2. **`/plan` or `/wedge`**: `AgentOrchestrator` calls `_scoutService.FetchLatestIntelAsync(maxItems: 3)` -> Passes raw RSS intel + candidate profile to `TacticalWedgeService` -> `TacticalWedgeService` loads system prompt from `wedge_prompt.md` -> Azure OpenAI generates 4-section plan -> Returns structured Markdown strategy + transaction receipt to Telegram.
+3. **`/speak`**: Takes last generated script in memory -> Calls Cloud MCP TTS Server -> Receives `.wav` -> Uploads to Blob Storage with transient 10-min SAS token -> Downloads and transcodes via `ffmpeg` to `.ogg` -> Sends native voice note via `sendVoice`.
+4. **General Text**: Invokes Agent 1 (Drill Sergeant) using `drill_prompt.md` -> Saves generated transcript to memory for `/speak` -> Returns text response + cost receipt.
 
 **Diagram:**
 ```mermaid
@@ -123,103 +76,105 @@ sequenceDiagram
     participant Queue as Storage Queue (telegram-messages)
     participant Worker as AgentWorkerFunction
     participant Orchestrator as AgentOrchestrator
+    participant Scout as RssScoutService (Agent 2)
+    participant Wedge as TacticalWedgeService (Agent 3)
     participant AzureOpenAI as Azure OpenAI (gpt-4.1-nano)
-    participant CloudMCP as MCP TTS Server (App Service)
-    participant BlobStorage as Azure Blob Storage
-    participant TelegramService as TelegramService (ffmpeg)
-    participant TelegramAPI as Telegram Bot API
+    participant Telegram as TelegramService
     
-    User->>Webhook: HTTP POST /telegram/webhook (chat_id, text)
-    Webhook->>Queue: Enqueue Base64 JSON
+    User->>Webhook: HTTP POST /telegram/webhook ("/wedge" or "/plan")
+    Webhook->>Queue: Enqueue Base64 JSON Payload
     Webhook-->>User: HTTP 200 OK (Immediate response)
     
-    Queue->>Worker: Trigger on new item
-    Worker->>Orchestrator: ProcessUserRequestAsync(text, chatId)
+    Queue->>Worker: Trigger on new message item
+    Worker->>Orchestrator: ProcessUserRequestAsync("/wedge", chatId)
     
-    Orchestrator->>AzureOpenAI: ChatClient.CompleteChatAsync(drill_prompt + user_text)
-    AzureOpenAI-->>Orchestrator: Return Generated Transcript
+    Note over Orchestrator: Command Router: mainCmd == "/wedge"
+    Orchestrator->>Scout: FetchLatestIntelAsync(maxItems: 3)
+    Scout->>Scout: HTTP GET RSS Feed & Parse XDocument
+    Scout-->>Orchestrator: Return RAW_MARKET_INTEL
     
-    Orchestrator->>CloudMCP: POST /mcp/execute (X-API-Key, transcript)
-    Note over CloudMCP: Synthesizes Speech via Gemini or Azure Speech SDK
-    CloudMCP-->>Orchestrator: Return .wav audio bytes / URI
+    Orchestrator->>Wedge: GenerateStrategyAsync(rawIntel, candidateProfile)
+    Note over Wedge: Reads prompts/wedge_prompt.md
+    Wedge->>AzureOpenAI: CompleteChatAsync(wedge_prompt + profile + intel)
+    AzureOpenAI-->>Wedge: Return 4-Section Surgical MVP Plan
+    Wedge-->>Orchestrator: Return (StrategyText, InputTokens, OutputTokens)
     
-    Orchestrator->>BlobStorage: Upload .wav (PublicAccessType.None)
-    BlobStorage-->>Orchestrator: Return Blob Client
-    Orchestrator->>Orchestrator: Sign 10-Min SAS Token URL (BlobSasPermissions.Read)
-    
-    Orchestrator->>TelegramService: SendAudioMessageAsync(transcript, SAS_URL)
-    TelegramService->>TelegramService: Download .wav from SAS URL to /tmp/
-    TelegramService->>TelegramService: Exec subprocess: ffmpeg -i input.wav -c:a libopus output.ogg
-    TelegramService->>TelegramAPI: POST api.telegram.org/bot{token}/sendVoice (output.ogg)
-    TelegramAPI-->>User: Deliver Native Voice Note
+    Orchestrator->>Telegram: SendTextMessageAsync(chatId, StrategyText + CostReceipt)
+    Telegram-->>User: Deliver 🎯 TACTICAL WEDGE STRATEGY
 ```
 
 ---
 
-## VIEW 4: Proposed Scout Agent MVP Integration (Agent 2 - The Horizon Scanner)
+## VIEW 3: Target Architecture - Autonomous Knowledge Store & Inter-Agent Handoff
 
-**Goal:** Provide the simplest, minimum viable product (MVP) design for Agent 2 (The Scout) without introducing complex web scrapers, browser automation, or costly third-party API dependencies.
+**Goal:** Delineate the future expansion options for persistent memory, event-driven agent handoffs, automated scheduling, and communication boundaries.
 
-### 💡 MVP Design Strategy: The RSS Market Radar (`RssScoutService`)
+### 1. Persistence & Shared Knowledge Store Options
 
-Rather than crawling unstructured websites or managing flaky HTML scrapers, the Scout MVP will use a lightweight, zero-dependency C# RSS/Atom feed reader (`RssScoutService` implementing `IScoutService`).
-
-#### 1. Target Data Source
-- **Target**: Easily queryable, public RSS feed (e.g. HackerNews RSS feed `https://news.ycombinator.com/rss`, YC Startup Jobs RSS, or Google News search RSS query for local Finnish tech/software job openings: `https://news.google.com/rss/search?q=Finland+software+jobs`).
-- **Rationale**: Standardized XML format, fast response times (<200ms), zero API keys required, zero scraping breakdown risks.
-
-#### 2. Component Implementation
-- **Class**: `RssScoutService : IScoutService` inside `DrillSergeantFunctions/Services/`.
-- **Interface**:
-  ```csharp
-  public interface IScoutService
-  {
-      Task<string> FetchLatestIntelAsync(int maxItems = 3);
-  }
-  ```
-- **Execution Flow**:
-  1. `RssScoutService` sends a simple `HttpClient` request to the target RSS URL.
-  2. Parses top 3–5 `<item>` elements using standard `System.Xml.Linq` (`XDocument`).
-  3. Formats an concise `RAW_MARKET_INTEL` text snippet:
-     ```text
-     [SCOUT INTEL BRIEF]
-     - Item 1: "Title" | Link: url
-     - Item 2: "Title" | Link: url
-     - Item 3: "Title" | Link: url
-     ```
-
-#### 3. Integration into Orchestrator
-- Registered in `Program.cs` via DI: `builder.Services.AddSingleton<IScoutService, RssScoutService>();`.
-- In `AgentOrchestrator.cs` (during morning briefing or scheduled execution):
-  ```csharp
-  string scoutIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
-  string combinedPrompt = $"{drillPrompt}\n\n[MARKET INTEL DATA INGESTED BY SCOUT AGENT]:\n{scoutIntel}";
-  ```
-- **Infrastructure Impact**: **Zero extra Azure services**, **zero additional cost**, fits directly into the existing Function App binary.
+| Feature | Option A: Azure Blob/Table Storage (Recommended / Zero-Cost) | Option B: Azure Cosmos DB + AI Search (Vector Store) |
+| :--- | :--- | :--- |
+| **Cost Profile** | $0.00 / month (Included in Azure Storage Free Tier) | ~$25–$50 / month static provisioned cost |
+| **Data Models** | JSON blobs & Key-Value tables (`market-intel`, `wedge-plans`, `candidate-profile`, `daily-ledger`) | NoSQL JSON Documents + Vector Embeddings (`text-embedding-3-small`) |
+| **Use Case** | Fast snapshot storage, daily state handover, historical ledger querying | Semantic search across 1000s of job postings to match candidate skill embeddings |
+| **Recommendation** | **Phase 1 Target**: Native Azure Table & Blob Storage fits existing zero-cost infrastructure perfectly. | **Phase 2 Expansion**: Upgrade when market intel volume exceeds 10,000 items. |
 
 ---
 
-### Architectural Evolution Diagram (Post-Scout MVP)
+### 2. Inter-Agent Communication & Handoff Models
+
+#### A. Current Synchronous In-Process Routing (MVP State)
+- `AgentOrchestrator` handles all routing directly in-memory upon Telegram HTTP webhooks.
+- *Pros*: Zero latency overhead, simple debugging.
+- *Cons*: User must manually request `/scout` or `/wedge`; no autonomous background execution.
+
+#### B. Target Event-Driven Asynchronous Handoff (Production Expansion Target)
+- **Scout Ingestion Cron (`TimerTrigger`)**: Runs automatically at midnight (e.g. `0 0 0 * * *`). Scrapes market RSS, writes `RAW_MARKET_INTEL` snapshot to Blob Storage (`market-intel/YYYY-MM-DD.json`), and publishes a `ScoutIntelFoundEvent` to Azure Storage Queue (`scout-events`).
+- **Wedge Strategist Worker (`QueueTrigger`)**: Wakes up when `ScoutIntelFoundEvent` arrives. Reads candidate profile + intel from Blob Storage, executes `wedge_prompt.md`, saves generated strategy to `wedge-plans/YYYY-MM-DD.json`, and publishes `WedgeStrategyCreatedEvent`.
+- **Drill Sergeant Briefing Cron (`TimerTrigger`)**: Runs automatically every morning at 7:00 AM (e.g. `0 0 7 * * *`). Reads latest `WedgePlan` + candidate daily tasks from storage, compiles morning audio transcript, calls MCP TTS server (`app-drillsergeant-tts-7626`), and dispatches native voice note to user's Telegram.
 
 ```mermaid
 graph TD
-    subgraph "Serverless Host: func-drillsergeant-7626"
-        Worker["AgentWorkerFunction"] --> Orchestrator["AgentOrchestrator"]
-        Orchestrator --> Scout["RssScoutService (IScoutService) [NEW MVP]"]
-        Scout -->|"HTTP GET (Public RSS)"| ExternalRSS["External RSS Feed (Job Board / HackerNews / News)"]
-        Scout -->|"Return RAW_MARKET_INTEL"| Orchestrator
-        Orchestrator -->|"Merged Prompt (Drill Prompt + Scout Intel)"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+    subgraph "1. Midnight Scanning (Agent 2)"
+        Timer1["TimerTrigger (0 0 0 * * *)"] --> ScoutSvc["RssScoutService"]
+        ScoutSvc -->|"HTTP GET"| RSS["Job Boards / Tech RSS"]
+        ScoutSvc -->|"Save Market Snapshot"| KnowledgeStore[("Azure Knowledge Store<br/>(Blob / Table Storage)<br/>• market-intel/<br/>• wedge-plans/<br/>• candidate-profile/<br/>• user-state/")]
+        ScoutSvc -->|"Publish Event"| ScoutQueue["Storage Queue (scout-events)"]
     end
     
-    Orchestrator -->|"Synthesize Audio"| CloudMCP["app-drillsergeant-tts-7626"]
-    Orchestrator -->|"Dispatch Native Voice"| Telegram["Telegram Bot API"]
+    subgraph "2. Strategic Planning (Agent 3)"
+        ScoutQueue -->|"Queue Trigger"| WedgeWorker["WedgeStrategistWorker"]
+        WedgeWorker -->|"Read Intel & Profile"| KnowledgeStore
+        WedgeWorker -->|"Call Azure OpenAI (wedge_prompt)"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+        WedgeWorker -->|"Save 4-Section Strategy"| KnowledgeStore
+        WedgeWorker -->|"Publish Event"| PlanQueue["Storage Queue (plan-events)"]
+    end
+    
+    subgraph "3. Daily Morning Briefing (Agent 1)"
+        Timer2["TimerTrigger (0 0 7 * * *)"] --> DrillWorker["DrillSergeantBriefingWorker"]
+        DrillWorker -->|"Read Latest Plan & Tasks"| KnowledgeStore
+        DrillWorker -->|"Generate Audio Brief"| CloudMCP["Cloud MCP TTS Server"]
+        CloudMCP -->|"Transcode & Dispatch"| Telegram["Telegram App (Native Voice Note)"]
+    end
 ```
 
 ---
 
-## ❓ Architectural Status & Resolution Checklist
+### 3. User Communication Boundaries
 
-- ✅ **Resolved**: `csharp-tts-tool` local ngrok tunnel replaced by cloud-hosted Azure App Service (`app-drillsergeant-tts-7626`).
-- ✅ **Resolved**: Production `ITelegramService` resolved by `TelegramService.cs` (with FFmpeg transcoding and SAS Token security).
-- ✅ **Resolved**: Dynamic `CreateIfNotExistsAsync` storage assertions refactored off hot paths to prevent chatty billing spikes.
-- ⏳ **Next Step**: Implement `RssScoutService` MVP in `DrillSergeantFunctions/Services/RssScoutService.cs` and wire into `AgentOrchestrator.cs`.
+- **Single Commander Model (Recommended)**: 
+  - **Drill Sergeant (Agent 1)** remains the single primary interface to the user. Agents 2 and 3 operate as background intelligence officers.
+  - The daily morning audio brief synthesizes the Scout findings and Wedge strategy into a cohesive, high-intensity vocal brief.
+  - Manual commands (`/scout`, `/wedge`, `/costs`) remain available as on-demand diagnostic commands.
+
+---
+
+## ❓ Architectural Status & Roadmap Checklist
+
+- ✅ **Completed**: Serverless Webhook Ingestion with Queue Decoupling (`telegram-messages`).
+- ✅ **Completed**: Dual-Engine MCP TTS Server (`app-drillsergeant-tts-7626`) with SAS Security & Edge FFmpeg Transcoding.
+- ✅ **Completed**: Unit Economics Ledger & Billing Observatory (`/costs`).
+- ✅ **Completed**: Agent 2 (`RssScoutService`) live RSS market intel parser (`/scout`).
+- ✅ **Completed**: Agent 3 (`TacticalWedgeService`) Surgical MVP Strategy Planner (`/plan` / `/wedge`).
+- ✅ **Completed**: Robust command parsing (`mainCmd` extraction stripping `@botname` suffixes).
+- ⏳ **Phase 1 Next Milestone**: Implement Azure Blob/Table Storage `KnowledgeBaseService` to persist `RAW_MARKET_INTEL` and `WEDGE_PLAN` snapshots across sessions.
+- ⏳ **Phase 2 Next Milestone**: Add `TimerTrigger` CRON schedules for autonomous midnight scouting and 7:00 AM morning voice note briefings.

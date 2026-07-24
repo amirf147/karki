@@ -1,7 +1,12 @@
+using System;
+using System.Threading.Tasks;
+using Azure.Identity;
 using Azure.Monitor.OpenTelemetry.Exporter;
+using Azure.Storage.Blobs;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
 using Microsoft.Azure.Functions.Worker.OpenTelemetry;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using OpenTelemetry;
@@ -15,6 +20,30 @@ builder.Services.AddOpenTelemetry()
     .UseAzureMonitorExporter();
 
 builder.Services.AddHttpClient();
+builder.Services.AddSingleton(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    string connString = config["AzureWebJobsStorage"] ?? config["AZURE_STORAGE_CONNECTION_STRING"] ?? "";
+
+    if (!string.IsNullOrEmpty(connString) && !connString.Contains("UseDevelopmentStorage=true"))
+    {
+        return new BlobServiceClient(connString);
+    }
+
+    string blobEndpoint = config["AZURE_STORAGE_BLOB_ENDPOINT"] ?? "";
+    if (!string.IsNullOrEmpty(blobEndpoint))
+    {
+        return new BlobServiceClient(new Uri(blobEndpoint), new DefaultAzureCredential());
+    }
+
+    if (!string.IsNullOrEmpty(connString))
+    {
+        return new BlobServiceClient(connString);
+    }
+
+    throw new InvalidOperationException("Azure Storage connection string or endpoint is missing.");
+});
+builder.Services.AddSingleton<DrillSergeantFunctions.Services.IStorageKnowledgeService, DrillSergeantFunctions.Services.StorageKnowledgeService>();
 builder.Services.AddSingleton<DrillSergeantFunctions.Services.ITelegramService, DrillSergeantFunctions.Services.TelegramService>();
 builder.Services.AddSingleton<DrillSergeantFunctions.Services.IBillingService, DrillSergeantFunctions.Services.BillingService>();
 builder.Services.AddSingleton<DrillSergeantFunctions.Services.IScoutService, DrillSergeantFunctions.Services.RssScoutService>();

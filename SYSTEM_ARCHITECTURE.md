@@ -1,83 +1,73 @@
 # System Architecture: Tactical Agentic Activity Tracker
 
-This document details the end-to-end telemetry and execution flow of the Tactical Agentic Activity Tracker, a modern .NET 10 Isolated Worker multi-agent system built for high-impact edge synthesis and autonomous operation.
+This document details the end-to-end telemetry, component topology, current operational routing, and autonomous expansion roadmap of the Tactical Agentic Activity Tracker. Built as a .NET 10 Isolated Worker multi-agent system on Azure, it is designed for high-impact edge synthesis and serverless economic efficiency.
 
 ---
 
 ## 1. Component Topology
 
-The system relies on a strictly decoupled cloud infrastructure pattern, ensuring asynchronous resilience and minimal latency.
+The system relies on a decoupled cloud infrastructure pattern, ensuring asynchronous resilience, zero static cost, and minimal response latency.
 
 ### The Serverless Host
-* **`func-drillsergeant-7626`**: The core orchestrator. A .NET 10 Isolated Worker Azure Function App running on a Linux F1 Free plan. It handles webhook ingestion, queue processing, LLM orchestration (`AgentOrchestrator`), and native Telegram media dispatch.
+* **`func-drillsergeant-7626`**: The core orchestrator. A .NET 10 Isolated Worker Azure Function App running on an Azure App Service Plan (F1 Free plan, Linux container). It handles:
+  - **Webhook Ingestion**: `TelegramWebhookFunction.cs`
+  - **Queue Trigger Worker**: `AgentWorkerFunction.cs`
+  - **Command Router & LLM Orchestrator**: `AgentOrchestrator.cs`
+  - **Agent 1 (Act)**: Drill Sergeant motivational script generator (`drill_prompt.md`).
+  - **Agent 2 (Sense)**: `RssScoutService.cs` (`IScoutService`) for live market RSS ingestion.
+  - **Agent 3 (Plan)**: `TacticalWedgeService.cs` (`IWedgeStrategistService`) for 4-section Surgical MVP strategy planning (`wedge_prompt.md`).
 
 ### The Compute Tool
-* **`app-drillsergeant-tts-7626`**: The containerized Azure App Service hosting the C# Model Context Protocol (MCP) Server. It wraps both Azure Cognitive Services and Gemini 2.5 Flash TTS capabilities, exposing a secure HTTP POST endpoint (`/mcp/execute`) for the serverless host to invoke.
+* **`app-drillsergeant-tts-7626`**: Containerized C# ASP.NET Core API hosted on Azure App Services. Wraps dual TTS providers via Model Context Protocol (`/mcp/execute`):
+  - **Google Gemini 2.5 Flash TTS** (`gemini-2.5-flash-preview-tts` Sadachbia voice with inline emotional tags like `[shouting]`, `[pause]`).
+  - **Azure Cognitive Speech Services** (`en-US-AvaMultilingualNeural`).
 
-### The Persistence Layer
-* **`stdrillsergeant7626`**: The central Azure Storage Account managing asynchronous workload queues (`telegram-messages`) and providing blob containers for securely passing transient voice payloads.
+### The Persistence & Storage Layer
+* **`stdrillsergeant7626`**: Azure Storage Account managing asynchronous workload queues (`telegram-messages`) and private blob containers (`audio-briefs`, `ledger`) with SAS token signing.
 
 ### The Cryptographic Vault
-* **`kv-drillsergeant-7626`**: Azure Key Vault providing seamless secret retrieval via Managed Identities (`DefaultAzureCredential`). This eliminates the need for rotating raw connection strings within the `local.settings.json` or App Settings.
+* **`kv-drillsergeant-7626`**: Azure Key Vault providing seamless secret retrieval via Managed Identities (`DefaultAzureCredential`).
 
 ---
 
-## 2. Asynchronous Event-Driven Data Pipeline
-
-The following ASCII Sequence Diagram traces the exact lifecycle of a user interaction through the `DrillSergeantFunctions` namespaces, from inbound Telegram message to outbound OGG OPUS voice note.
+## 2. Current 3-Agent Triad Execution & Command Flow
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    actor User as Telegram User
-    participant Webhook as TelegramWebhookFunction (HTTP)
-    participant Queue as Azure Storage Queue (telegram-messages)
-    participant Worker as AgentWorkerFunction (Queue Trigger)
-    participant Orchestrator as AgentOrchestrator
-    participant MCP as MCP TTS Server (csharp-tts-tool)
-    participant Storage as Azure Blob Storage
-    participant Telegram as TelegramService (ITelegramService)
+graph TD
+    TelegramUser["Telegram User"] -->|"HTTP POST /telegram/webhook"| Webhook["TelegramWebhookFunction"]
+    Webhook -->|"Enqueue Payload"| Queue["Azure Storage Queue (telegram-messages)"]
+    Queue -->|"Queue Trigger"| Worker["AgentWorkerFunction"]
+    Worker -->|"ProcessUserRequestAsync()"| Router{"AgentOrchestrator Router"}
 
-    User->>Webhook: Webhook POST (chat_id, text)
-    Note over Webhook: Parses JSON, extracts payload
-    Webhook->>Queue: Enqueue Base64 JSON
-    Webhook-->>User: HTTP 200 OK (Immediate yield)
+    Router -->|"/scout"| Scout["Agent 2: RssScoutService"]
+    Scout -->|"Fetch RSS"| RSS["WeWorkRemotely RSS"]
+    Scout -->|"LLM 2-Sentence Summary"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+    AzureOpenAI -->|"Text Reply"| TelegramUser
 
-    Queue->>Worker: Wake up on new item
-    Worker->>Orchestrator: ProcessUserRequestAsync(text, chatId)
-    
-    Orchestrator->>Orchestrator: CallAgentAsync() -> Prompt Azure OpenAI
-    Orchestrator->>MCP: HTTP POST /mcp/execute (X-API-Key)
-    MCP-->>Orchestrator: Generates .wav (Gemini / Azure Speech)
-    
-    Note over Orchestrator: Securing the Payload
-    Orchestrator->>Storage: Upload .wav (PublicAccessType.None)
-    Storage-->>Orchestrator: Generate 10-Min SAS Token URL
-    
-    Orchestrator->>Telegram: SendAudioMessageAsync(transcript, SAS_URL)
-    
-    Note over Telegram: Edge Transcoding
-    Telegram->>Telegram: Download .wav to /tmp/
-    Telegram->>Telegram: Subprocess ffmpeg -c:a libopus
-    Telegram->>Telegram: Dispatch .ogg via api.telegram.org/bot{token}/sendVoice
-    Telegram-->>User: Delivers Native Voice Note
+    Router -->|"/plan or /wedge"| Wedge["Agent 3: TacticalWedgeService"]
+    Wedge -->|"Fetch Live Intel"| Scout
+    Wedge -->|"Generate 4-Section Strategy"| AzureOpenAI
+    AzureOpenAI -->|"Markdown Plan"| TelegramUser
+
+    Router -->|"/speak"| MCP["MCP TTS Server (app-drillsergeant-tts-7626)"]
+    MCP -->|"Upload .wav + SAS Token"| BlobStorage["Azure Blob Storage"]
+    BlobStorage -->|"ffmpeg (.wav -> .ogg OPUS)"| TelegramService["TelegramService"]
+    TelegramService -->|"sendVoice"| TelegramUser
+
+    Router -->|"General Message"| Drill["Agent 1: Drill Sergeant"]
+    Drill -->|"Motivation Script"| AzureOpenAI
+    AzureOpenAI -->|"Text + /speak prompt"| TelegramUser
 ```
 
-### Inbound Webhook Ingestion
-The system catches webhooks at `[HttpTrigger(AuthorizationLevel.Anonymous, "post", Route = "telegram/webhook")]` inside `TelegramWebhookFunction.cs`. To prevent HTTP timeout vulnerability, the function parses the JSON payload, base64 encodes it, pushes it to `telegram-messages`, and immediately returns an `OkResult()`.
+---
 
-### Queue-Trigger Wake-up & LLM Orchestration
-The decoupled `AgentWorkerFunction.cs` wakes up via `[QueueTrigger("telegram-messages")]`. It extracts the `chatId` and user text, passing them to the `AgentOrchestrator`. Using the `Azure.AI.OpenAI` SDK (`ChatClient`), the orchestrator synthesizes a military-style motivation script. 
+## 3. Autonomous Knowledge Base & Inter-Agent Handoff Expansion
 
-### Multi-Engine TTS Call
-The `AgentOrchestrator.cs` invokes a tool selection strategy. Depending on the `preferredProvider`, it targets either:
-* `Gemini-TTS-Engine` (utilizing Gemini's Sadachbia voice model)
-* `Azure-TTS-Engine` (utilizing Microsoft's `en-US-AvaMultilingualNeural`)
-It packages the parameters and hits the cloud-hosted `app-drillsergeant-tts-7626` over MCP via a REST POST.
+Currently, Agent 3 dynamically fetches Agent 2's RSS feed on-demand. To evolve into a fully autonomous multi-agent system, the architecture will add:
 
-### In-Memory / Local Subprocess Transcoding
-Once the orchestrator possesses the raw `.wav` payload URL, it passes it to the `TelegramService.cs`. Telegram's `sendVoice` API strictly demands OGG OPUS formats. The `TelegramService` downloads the `.wav`, checks for a bundled Linux `ffmpeg` binary within the AppContext, grants execution (`chmod +x`), and launches a localized subprocess:
-`ffmpeg -y -i "{wavFilePath}" -c:a libopus -b:a 48k "{oggFilePath}"`
-
-### Secure Handshake
-Before sending to Telegram, the generated `.wav` in the MCP server is uploaded to Blob Storage. Because the container strictly enforces `PublicAccessType.None` to prevent unauthorized scraping, the `AgentOrchestrator` uses `BlobSasBuilder` to sign the resource path with a transient 10-minute SAS Token (`BlobSasPermissions.Read`). This tokenized URL allows `TelegramService` to securely download the payload for edge transcoding prior to the final dispatch to the user.
+1. **Persistent Knowledge Store**:
+   - Azure Table/Blob Storage containers (`market-intel/`, `wedge-plans/`, `user-state/`) to persist historical job findings, candidate resume progression, and past strategy blueprints.
+2. **Event-Driven Handoff**:
+   - Scout runs via `TimerTrigger` at midnight -> Writes `RAW_MARKET_INTEL` snapshot to Knowledge Store -> Publishes `ScoutIntelFoundEvent`.
+   - Tactical Wedge Strategist wakes up on `ScoutIntelFoundEvent` -> Reads candidate profile & intel -> Formulates 4-section plan -> Saves to Knowledge Store.
+   - Drill Sergeant runs via `TimerTrigger` at 7:00 AM -> Reads latest plan & user tasks -> Synthesizes morning audio brief via Cloud MCP TTS -> Delivers native voice note to Telegram.

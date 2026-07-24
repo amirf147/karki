@@ -1,6 +1,7 @@
 using System;
 using System.ClientModel.Primitives;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using Azure.AI.OpenAI;
 using Azure.Identity;
@@ -15,6 +16,7 @@ namespace DrillSergeantFunctions.Services
     {
         private readonly ChatClient _chatClient;
         private readonly ILogger<TacticalWedgeService> _logger;
+        private readonly string _systemPrompt;
 
         public TacticalWedgeService(IConfiguration config, ILogger<TacticalWedgeService> logger)
         {
@@ -22,6 +24,18 @@ namespace DrillSergeantFunctions.Services
 
             string endpoint = config["AZURE_OPENAI_ENDPOINT"] ?? throw new ArgumentNullException("AZURE_OPENAI_ENDPOINT missing");
             string deployment = config["AZURE_OPENAI_DEPLOYMENT"] ?? throw new ArgumentNullException("AZURE_OPENAI_DEPLOYMENT missing");
+
+            string promptPath = Path.Combine(AppContext.BaseDirectory, "prompts", "wedge_prompt.md");
+            if (File.Exists(promptPath))
+            {
+                _systemPrompt = File.ReadAllText(promptPath);
+                _logger.LogInformation("Loaded wedge system prompt from {PromptPath}", promptPath);
+            }
+            else
+            {
+                _systemPrompt = "You are an elite CTO and Systems Architect matching a Candidate's Profile against live Market Intel. Output a 3-part strategy: 1. The Tactical Gap, 2. Proof of Work Blueprint (C#/.NET/Azure), 3. CTO Pitch Angle. No generic cover letters or Python scripts.";
+                _logger.LogWarning("Wedge prompt file not found at {PromptPath}, using fallback prompt.", promptPath);
+            }
 
 #pragma warning disable OPENAI001
             BearerTokenPolicy tokenPolicy = new(
@@ -45,7 +59,7 @@ namespace DrillSergeantFunctions.Services
 
                 var messages = new List<ChatMessage>
                 {
-                    new SystemChatMessage("You are a Tactical Career Strategist. Read the market intel and the candidate profile. Output a strict 3-bullet-point technical execution plan for the candidate to build today to appeal to these jobs."),
+                    new SystemChatMessage(_systemPrompt),
                     new UserChatMessage($"[CANDIDATE PROFILE]:\n{candidateProfile}\n\n[MARKET INTEL]:\n{marketIntel}")
                 };
 

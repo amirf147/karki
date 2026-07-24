@@ -25,6 +25,7 @@ namespace DrillSergeantFunctions
         private readonly IBillingService _billingService;
         private readonly IScoutService _scoutService;
         private readonly IWedgeStrategistService _wedgeStrategistService;
+        private readonly IStorageKnowledgeService _storageKnowledgeService;
         private readonly HttpClient _httpClient;
         private readonly string _azureOpenAIEndpoint;
         private readonly string _azureOpenAIDeployment;
@@ -34,7 +35,6 @@ namespace DrillSergeantFunctions
         private readonly ChatClient _chatClient;
         private readonly List<ChatTool> _tools = new();
         private readonly string _storageConnectionString;
-        private static string _lastGeneratedScript = "";
         private const string MockCandidateProfile = "Backend C# Developer, heavily focused on Azure Serverless, Agentic AI pipelines, and API decoupling.";
 
         private const double CostOpenAIInputPerToken = 0.00000015;
@@ -44,13 +44,14 @@ namespace DrillSergeantFunctions
         private const double CostBlobRead = 0.0000004;
         private const double CostAzureTtsChar = 0.000016;
 
-        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IScoutService scoutService, IWedgeStrategistService wedgeStrategistService, IConfiguration config, IHttpClientFactory httpClientFactory)
+        public AgentOrchestrator(ILogger<AgentOrchestrator> logger, ITelegramService telegramService, IBillingService billingService, IScoutService scoutService, IWedgeStrategistService wedgeStrategistService, IStorageKnowledgeService storageKnowledgeService, IConfiguration config, IHttpClientFactory httpClientFactory)
         {
             _logger = logger;
             _telegramService = telegramService;
             _billingService = billingService;
             _scoutService = scoutService;
             _wedgeStrategistService = wedgeStrategistService;
+            _storageKnowledgeService = storageKnowledgeService;
             _httpClient = httpClientFactory.CreateClient();
 
             _azureOpenAIEndpoint = config["AZURE_OPENAI_ENDPOINT"];
@@ -151,9 +152,11 @@ namespace DrillSergeantFunctions
             _logger.LogInformation("Processing User Request.");
 
             string msgLower = userMessage?.Trim().ToLower() ?? "";
+            string firstToken = msgLower.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+            string mainCmd = firstToken.Split('@')[0];
             string receipt = "";
 
-            if (msgLower == "/costs" || msgLower == "/cost" || msgLower == "/billing" || msgLower == "costs")
+            if (mainCmd == "/costs" || mainCmd == "/cost" || mainCmd == "/billing" || mainCmd == "costs")
             {
                 _logger.LogInformation("Billing/cost request received from Chat ID: {ChatId}", chatId);
                 
@@ -172,7 +175,7 @@ namespace DrillSergeantFunctions
                 return;
             }
 
-            if (msgLower == "hello" || msgLower == "hi" || msgLower == "/status" || msgLower == "/hello")
+            if (mainCmd == "hello" || mainCmd == "hi" || mainCmd == "/status" || mainCmd == "/hello" || mainCmd == "status")
             {
                 _logger.LogInformation("Status check request received: '{Msg}' from Chat ID: {ChatId}", userMessage, chatId);
 
@@ -196,7 +199,7 @@ namespace DrillSergeantFunctions
                 return;
             }
 
-            if (msgLower == "/scout" || msgLower == "scout")
+            if (mainCmd == "/scout" || mainCmd == "scout")
             {
                 _logger.LogInformation("Scout request received from Chat ID: {ChatId}", chatId);
 
@@ -233,7 +236,7 @@ namespace DrillSergeantFunctions
                 return;
             }
 
-            if (msgLower == "/plan" || msgLower == "plan" || msgLower == "/wedge")
+            if (mainCmd == "/plan" || mainCmd == "plan" || mainCmd == "/wedge" || mainCmd == "wedge")
             {
                 _logger.LogInformation("Plan request received from Chat ID: {ChatId}", chatId);
 
@@ -243,8 +246,14 @@ namespace DrillSergeantFunctions
                 _logger.LogInformation("Fetching Scout RSS intel for strategy generation...");
                 string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
 
+                string candidateProfile = await _storageKnowledgeService.GetCandidateProfileAsync(chatId);
+                if (candidateProfile == "Candidate Profile not yet uploaded.")
+                {
+                    candidateProfile = MockCandidateProfile;
+                }
+
                 _logger.LogInformation("Calling TacticalWedgeService...");
-                var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, MockCandidateProfile);
+                var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, candidateProfile);
 
                 string strategyText = wedgeResult.StrategyText;
                 int planInputTokens = wedgeResult.InputTokens;
@@ -261,24 +270,26 @@ namespace DrillSergeantFunctions
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                                  $"• OpenAI LLM Completion: ${planOpenAiCost:F8} (Input: {planInputTokens}, Output: {planOutputTokens})";
 
-                string planResponse = $"🎯 **[TACTICAL WEDGE STRATEGY]**\n\n{strategyText}\n\n📋 **Target Profile**: {MockCandidateProfile}" + receipt;
+                string planResponse = $"🎯 **[TACTICAL WEDGE STRATEGY]**\n\n{strategyText}\n\n📋 **Target Profile**: {candidateProfile}" + receipt;
                 await _telegramService.SendTextMessageAsync(chatId, planResponse);
                 return;
             }
 
-            if (msgLower == "/speak" || msgLower == "/audio" || msgLower == "/play" || msgLower == "/generate")
+            if (mainCmd == "/speak" || mainCmd == "/audio" || mainCmd == "/play" || mainCmd == "/generate")
             {
-                if (string.IsNullOrEmpty(_lastGeneratedScript))
+                string? lastScript = await _storageKnowledgeService.GetLastScriptAsync(chatId);
+                if (string.IsNullOrEmpty(lastScript))
                 {
-                    _lastGeneratedScript = "Stand at attention recruit! No script has been generated yet. Send a message first!";
+                    await _telegramService.SendTextMessageAsync(chatId, "No script found in memory. Send a message first!");
+                    return;
                 }
 
-                _logger.LogInformation("Speak request received for script: '{Script}'", _lastGeneratedScript);
+                _logger.LogInformation("Speak request received for script: '{Script}'", lastScript);
                 await _telegramService.SendTextMessageAsync(chatId, "[SYNTHESIZING AUDIO...] Please wait.");
                 
-                string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, _lastGeneratedScript);
+                string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, lastScript);
                 wavFilePath = SignBlobUrlIfPrivate(wavFilePath);
-                var audioLogs = await _telegramService.SendAudioMessageAsync(_lastGeneratedScript, wavFilePath, chatId);
+                var audioLogs = await _telegramService.SendAudioMessageAsync(lastScript, wavFilePath, chatId);
 
                 // Log speak command transactions
                 await _billingService.LogTransactionAsync("Process Speak Command", "Telegram Webhook Compute", 0.0, "Processed speak command", 1);
@@ -289,12 +300,12 @@ namespace DrillSergeantFunctions
                 double ttsCost = 0.0;
                 if (preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase))
                 {
-                    ttsCost = _lastGeneratedScript.Length * CostAzureTtsChar;
-                    await _billingService.LogTransactionAsync("Azure Speech TTS", "Azure Cognitive Speech (TTS)", ttsCost, $"Generated Azure speech: {_lastGeneratedScript.Length} characters", _lastGeneratedScript.Length);
+                    ttsCost = lastScript.Length * CostAzureTtsChar;
+                    await _billingService.LogTransactionAsync("Azure Speech TTS", "Azure Cognitive Speech (TTS)", ttsCost, $"Generated Azure speech: {lastScript.Length} characters", lastScript.Length);
                 }
                 else
                 {
-                    await _billingService.LogTransactionAsync("Gemini Speech TTS", "Gemini Sadachbia Engine (TTS)", 0.0, $"Generated Gemini speech: {_lastGeneratedScript.Length} characters", 1);
+                    await _billingService.LogTransactionAsync("Gemini Speech TTS", "Gemini Sadachbia Engine (TTS)", 0.0, $"Generated Gemini speech: {lastScript.Length} characters", 1);
                 }
 
                 double totalSpeakCost = (2 * CostQueueOp) + CostBlobUpload + CostBlobRead + ttsCost;
@@ -306,7 +317,7 @@ namespace DrillSergeantFunctions
                                  $"• Blob Upload (audio-briefs): ${CostBlobUpload:F8}\n" +
                                  $"• Blob SAS Read: ${CostBlobRead:F8}\n" +
                                  (preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase)
-                                     ? $"• Azure Speech Generation: ${ttsCost:F8} ({_lastGeneratedScript.Length} characters)\n"
+                                     ? $"• Azure Speech Generation: ${ttsCost:F8} ({lastScript.Length} characters)\n"
                                      : $"• Gemini Sadachbia Speech: $0.00000000 (Free developer API)\n");
 
                 if (audioLogs != null && audioLogs.Count > 0)
@@ -329,7 +340,7 @@ namespace DrillSergeantFunctions
             int inputTokens = agentResult.InputTokens;
             int outputTokens = agentResult.OutputTokens;
             
-            _lastGeneratedScript = drillSergeantOutput;
+            await _storageKnowledgeService.SaveLastScriptAsync(chatId, drillSergeantOutput);
 
             double openaiCost = (inputTokens * CostOpenAIInputPerToken) + (outputTokens * CostOpenAIOutputPerToken);
             double totalScriptCost = (2 * CostQueueOp) + openaiCost;
@@ -345,7 +356,7 @@ namespace DrillSergeantFunctions
                              $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                              $"• OpenAI LLM Completion: ${openaiCost:F8} (Input: {inputTokens}, Output: {outputTokens})";
 
-            _logger.LogInformation("Drill Sergeant script generated. Saving in memory and returning text.");
+            _logger.LogInformation("Drill Sergeant script generated. Saved script to blob storage and returning text.");
             string responseText = $"[MOTIVATION SCRIPT GENERATED]\n\n{drillSergeantOutput}\n\nTo listen to this brief, reply with /speak" + receipt;
             await _telegramService.SendTextMessageAsync(chatId, responseText);
         }
