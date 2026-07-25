@@ -12,7 +12,7 @@ The system tracks resource utilization across six granular dimensions:
 1. **Azure OpenAI (LLM)**: Token consumption (input/output) priced at $0.00000015 and $0.00000060 respectively.
 2. **Azure Cognitive Speech (TTS)**: Character serialization usage (for tracking against the 500k free monthly characters tier).
 3. **Gemini Sadachbia Engine (TTS)**: Request invocations (Free Tier).
-4. **Azure Blob Storage**: Blob upload and SAS read operations (Micro-costed at $0.000005/op).
+4. **Azure Blob Storage**: Blob upload and SAS read operations (Micro-costed at $0.000005/op for uploads, $0.0000004/op for reads).
 5. **Azure Queue Storage**: `telegram-messages` Enqueue/Dequeue operations ($0.00000004/op).
 6. **Telegram Webhook Compute**: Function App executions (Tracking against the 1M free F1 executions).
 

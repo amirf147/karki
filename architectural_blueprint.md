@@ -11,61 +11,96 @@ This document provides a deep, single-source-of-truth architectural analysis of 
 **Analytical Summary:**
 - **Serverless Host (`func-drillsergeant-7626`)**: Built on .NET 10 Isolated Worker on an Azure App Service Plan (`plan-drillsergeant`, F1 Free Tier, Linux container).
   - **Ingestion**: `TelegramWebhookFunction.cs` receives webhooks over HTTP, enqueues base64 JSON payloads to `telegram-messages` queue in `stdrillsergeant7626`, and immediately returns HTTP `200 OK`.
-  - **Orchestration & Command Routing**: `AgentWorkerFunction.cs` dequeues messages and delegates to `AgentOrchestrator.cs`. Commands are parsed via robust token matching (`mainCmd` extraction stripping `@botname` suffixes).
+  - **Orchestration & Command Routing**: `AgentWorkerFunction.cs` dequeues messages and delegates to `AgentOrchestrator.cs`. Commands are parsed via robust token matching.
   - **The 3-Agent Triad Services**:
-    - **Agent 1 (The Drill Sergeant / Act)**: `AgentOrchestrator` prompts Azure OpenAI (`gpt-4.1-nano`) using `drill_prompt.md` to generate high-intensity motivational briefs.
-    - **Agent 2 (The Scout / Sense)**: `RssScoutService.cs` (`IScoutService`) live-fetches and parses RSS market intel feeds (`https://weworkremotely.com/categories/remote-programming-jobs.rss`) using native `XDocument` and `HttpClient`.
-    - **Agent 3 (The Tactical Wedge Strategist / Plan)**: `TacticalWedgeService.cs` (`IWedgeStrategistService`) dynamically ingests `RAW_MARKET_INTEL` from `IScoutService` + candidate profile, executing `wedge_prompt.md` to output 4-section Surgical MVP Plans.
-  - **LLM Client**: Azure OpenAI SDK (`ChatClient`) targeting `gpt-4.1-nano` (`drill-sergeant-resource`), authenticated securely via `DefaultAzureCredential` / Key Vault (`kv-drillsergeant-7626`).
-  - **Delivery**: `TelegramService.cs` downloads generated `.wav` files via temporary SAS token from `stdrillsergeant7626` blob storage, transcodes `.wav` to `.ogg` OPUS format via an in-container `ffmpeg` subprocess, and dispatches native voice notes to Telegram (`sendVoice`).
-- **Cloud MCP TTS Server (`app-drillsergeant-tts-7626`)**: Containerized C# ASP.NET Core minimal API hosted on Azure App Services exposing `POST /mcp/execute` with `X-API-Key` authentication.
-  - **Dual TTS Engines**: Delegates to **Google Gemini API** (`gemini-2.5-flash-preview-tts` Sadachbia voice, supporting inline emotional cues like `[shouting]`, `[pause]`) or **Azure Cognitive Services Speech** (`en-US-AvaMultilingualNeural`).
+    - **Agent 1 (The Drill Sergeant / Act)**: Generates high-intensity motivational briefs using `drill_prompt.md`.
+    - **Agent 2 (The Scout / Sense)**: `RssScoutService.cs` (`IScoutService`) live-fetches and parses RSS market intel feeds.
+    - **Agent 3 (The Tactical Wedge Strategist / Plan)**: `TacticalWedgeService.cs` dynamically ingests intel + candidate profile (fetched from blob storage), executing `wedge_prompt.md` to output 4-section Surgical MVP Plans.
+  - **Knowledge & Persistence**: `StorageKnowledgeService.cs` (`IStorageKnowledgeService`) uses `BlobServiceClient` to fetch candidate profiles from the `candidate-profile` container and persist agent transcript state to the `user-state` container.
+- **Cloud MCP TTS Server (`app-drillsergeant-tts-7626`)**: Containerized C# ASP.NET Core minimal API for generating Text-to-Speech via Google Gemini or Azure Cognitive Services.
 
 **Diagram:**
 ```mermaid
 graph TD
     User["Telegram App User"] -->|"HTTP POST /telegram/webhook"| Webhook["TelegramWebhookFunction (HTTP Trigger)"]
-    Webhook -->|"Enqueue Base64 JSON Payload"| Queue["Azure Storage Queue (telegram-messages)"]
+    Webhook -->|"Enqueue Payload"| Queue["Azure Storage Queue (telegram-messages)"]
     Queue -->|"Queue Trigger Wake-Up"| Worker["AgentWorkerFunction"]
     
     Worker -->|"ProcessUserRequestAsync()"| Orchestrator["AgentOrchestrator"]
-    Orchestrator -->|"DefaultAzureCredential"| KeyVault["Azure Key Vault (kv-drillsergeant-7626)"]
+    Orchestrator -->|"DefaultAzureCredential"| KeyVault["Azure Key Vault"]
     
-    subgraph "The 3-Agent Triad Services"
-        Orchestrator -->|"1. Act: General Chat / /speak"| Agent1["Agent 1: Drill Sergeant (drill_prompt.md)"]
-        Orchestrator -->|"2. Sense: /scout Command"| Agent2["Agent 2: RssScoutService (IScoutService)"]
-        Orchestrator -->|"3. Plan: /plan or /wedge Command"| Agent3["Agent 3: TacticalWedgeService (wedge_prompt.md)"]
+    subgraph "Knowledge & Persistence"
+        Orchestrator -->|"Fetch/Save State"| StorageSvc["StorageKnowledgeService"]
+        StorageSvc -->|"BlobServiceClient"| BlobStorage["Azure Blob Storage (user-state, candidate-profile)"]
     end
     
-    Agent2 -->|"HTTP GET (RSS Feed)"| ExternalRSS["WeWorkRemotely RSS Feed"]
-    Agent3 -->|"Live Ingestion of RSS Intel"| Agent2
+    subgraph "The 3-Agent Triad Services"
+        Orchestrator -->|"1. Act"| Agent1["Agent 1: Drill Sergeant"]
+        Orchestrator -->|"2. Sense"| Agent2["Agent 2: RssScoutService"]
+        Orchestrator -->|"3. Plan"| Agent3["Agent 3: TacticalWedgeService"]
+    end
     
-    Agent1 -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
-    Agent3 -->|"ChatClient.CompleteChatAsync()"| AzureOpenAI
+    Agent3 -->|"Read Intel"| Agent2
+    Agent3 -->|"Read Profile"| StorageSvc
     
-    Orchestrator -->|"HTTP POST /mcp/execute (X-API-Key)"| CloudMCP["Cloud MCP Server (app-drillsergeant-tts-7626)"]
-    CloudMCP -->|"HTTP POST"| GeminiTTS["Google Gemini API (gemini-2.5-flash-preview-tts)"]
-    CloudMCP -->|"Speech SDK (TCP)"| AzureTTS["Azure Speech API (en-US-AvaMultilingualNeural)"]
-    CloudMCP -->|"Upload .wav"| BlobStorage["Azure Blob Storage (stdrillsergeant7626)"]
+    Agent1 -->|"ChatClient"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
+    Agent3 -->|"ChatClient"| AzureOpenAI
     
-    Orchestrator -->|"Generate 10-Min SAS Token"| BlobStorage
-    Orchestrator -->|"SendAudioMessageAsync(SAS_URL)"| TelegramService["TelegramService (ITelegramService)"]
-    TelegramService -->|"Subprocess ffmpeg (.wav -> .ogg OPUS)"| FFmpeg["In-Container ffmpeg"]
-    TelegramService -->|"HTTP POST /bot{token}/sendVoice"| TelegramAPI["Telegram Bot API"]
-    TelegramAPI -->|"Native Voice Note / Text Reply"| User
+    Orchestrator -->|"HTTP POST /mcp/execute"| CloudMCP["Cloud MCP Server (TTS)"]
+    CloudMCP -->|"Upload .wav"| BlobStorage
+    
+    Orchestrator -->|"SendAudioMessageAsync(SAS_URL)"| TelegramService["TelegramService"]
+    TelegramService -->|"ffmpeg (.wav -> .ogg)"| FFmpeg["In-Container ffmpeg"]
+    TelegramService -->|"sendVoice"| TelegramAPI["Telegram Bot API"]
 ```
 
 ---
 
-## VIEW 2: Data Flow & Live Command Routing View
+## VIEW 2: The State & Lifecycle View (User Transcript Memory)
 
-**Goal:** Track exact execution pathways for each Telegram command (`/scout`, `/plan`, `/wedge`, `/speak`, `/costs`, `/status`, and general text messages).
+**Goal:** Track the behavioral lifecycle of the system's ephemeral memory, specifically how agent transcripts are preserved across serverless cold starts.
 
-**Data Flow Summary:**
-1. **`/scout`**: `AgentOrchestrator` calls `_scoutService.FetchLatestIntelAsync(maxItems: 3)` -> Formats `RAW_MARKET_INTEL` -> Calls LLM to summarize into 2 punchy sentences -> Logs transaction cost to ledger -> Dispatches text report + raw RSS items to Telegram.
-2. **`/plan` or `/wedge`**: `AgentOrchestrator` calls `_scoutService.FetchLatestIntelAsync(maxItems: 3)` -> Passes raw RSS intel + candidate profile to `TacticalWedgeService` -> `TacticalWedgeService` loads system prompt from `wedge_prompt.md` -> Azure OpenAI generates 4-section plan -> Returns structured Markdown strategy + transaction receipt to Telegram.
-3. **`/speak`**: Takes last generated script in memory -> Calls Cloud MCP TTS Server -> Receives `.wav` -> Uploads to Blob Storage with transient 10-min SAS token -> Downloads and transcodes via `ffmpeg` to `.ogg` -> Sends native voice note via `sendVoice`.
-4. **General Text**: Invokes Agent 1 (Drill Sergeant) using `drill_prompt.md` -> Saves generated transcript to memory for `/speak` -> Returns text response + cost receipt.
+**Analytical Summary:**
+- **Initialization**: A user issues a generic message. Agent 1 generates a transcript.
+- **State Mutation (Save)**: `AgentOrchestrator` invokes `IStorageKnowledgeService.SaveLastScriptAsync`, uploading the transcript text to Azure Blob Storage under `user-state/{chatId}-last-script.txt`.
+- **Idle/Cold Start**: The Azure Function worker spins down (F1 Free tier behavior). All in-memory static variables are wiped.
+- **State Recovery (Load)**: The user issues `/speak`. A new worker spins up, dequeues the command, and `IStorageKnowledgeService.GetLastScriptAsync` fetches the transcript from blob storage, seamlessly recovering context.
+- **Fallback**: If the blob is missing (e.g., first-time user), it returns a failure message: "No script found in memory."
+
+**Diagram:**
+```mermaid
+stateDiagram-v2
+    [*] --> Idle: Awaiting Webhook
+    
+    Idle --> GeneratingScript: User sends text
+    GeneratingScript --> SavingToBlob: Agent 1 completes prompt
+    SavingToBlob --> Idle: Saved to user-state/{chatId}-last-script.txt
+    
+    Idle --> ColdStartWipe: Serverless timeout (Memory lost)
+    ColdStartWipe --> Idle: Worker sleeps
+    
+    Idle --> FetchingScript: User sends /speak
+    FetchingScript --> ScriptFound: Blob exists
+    FetchingScript --> ScriptNotFound: Blob missing
+    
+    ScriptNotFound --> Idle: Return error message
+    ScriptFound --> SynthesizingAudio: Call MCP TTS Server
+    SynthesizingAudio --> Idle: Audio dispatched to Telegram
+```
+
+---
+
+## VIEW 3: The Execution & Sequence View (Wedge Strategy Generation)
+
+**Goal:** Illustrate the runtime execution of the `/wedge` command (The "Happy Path"), detailing the asynchronous boundaries and storage injection.
+
+**Analytical Summary:**
+- The request hits the HTTP trigger and is immediately queued and acknowledged (Async boundary).
+- The `AgentWorkerFunction` dequeues and routes to `AgentOrchestrator`.
+- The orchestrator fetches live RSS intel (Agent 2).
+- The orchestrator fetches the candidate profile from blob storage.
+- Agent 3 (`TacticalWedgeService`) merges intel, profile, and `wedge_prompt.md` to prompt Azure OpenAI.
+- The 4-section Surgical MVP Plan is returned and logged in the billing ledger.
 
 **Diagram:**
 ```mermaid
@@ -73,98 +108,37 @@ sequenceDiagram
     autonumber
     actor User as Telegram User
     participant Webhook as TelegramWebhookFunction
-    participant Queue as Storage Queue (telegram-messages)
+    participant Queue as Storage Queue
     participant Worker as AgentWorkerFunction
     participant Orchestrator as AgentOrchestrator
+    participant Storage as StorageKnowledgeService
     participant Scout as RssScoutService (Agent 2)
     participant Wedge as TacticalWedgeService (Agent 3)
-    participant AzureOpenAI as Azure OpenAI (gpt-4.1-nano)
+    participant AzureOpenAI as Azure OpenAI
     participant Telegram as TelegramService
     
-    User->>Webhook: HTTP POST /telegram/webhook ("/wedge" or "/plan")
-    Webhook->>Queue: Enqueue Base64 JSON Payload
+    User->>Webhook: HTTP POST /telegram/webhook ("/wedge")
+    Webhook->>Queue: Enqueue Payload
     Webhook-->>User: HTTP 200 OK (Immediate response)
     
     Queue->>Worker: Trigger on new message item
     Worker->>Orchestrator: ProcessUserRequestAsync("/wedge", chatId)
     
-    Note over Orchestrator: Command Router: mainCmd == "/wedge"
     Orchestrator->>Scout: FetchLatestIntelAsync(maxItems: 3)
-    Scout->>Scout: HTTP GET RSS Feed & Parse XDocument
     Scout-->>Orchestrator: Return RAW_MARKET_INTEL
     
+    Orchestrator->>Storage: GetCandidateProfileAsync(chatId)
+    Storage->>Storage: Fetch candidate-profile/{chatId}-resume.md
+    Storage-->>Orchestrator: Return Candidate Profile Markdown
+    
     Orchestrator->>Wedge: GenerateStrategyAsync(rawIntel, candidateProfile)
-    Note over Wedge: Reads prompts/wedge_prompt.md
     Wedge->>AzureOpenAI: CompleteChatAsync(wedge_prompt + profile + intel)
     AzureOpenAI-->>Wedge: Return 4-Section Surgical MVP Plan
-    Wedge-->>Orchestrator: Return (StrategyText, InputTokens, OutputTokens)
+    Wedge-->>Orchestrator: Return StrategyText & Tokens
     
-    Orchestrator->>Telegram: SendTextMessageAsync(chatId, StrategyText + CostReceipt)
+    Orchestrator->>Telegram: SendTextMessageAsync(StrategyText + CostReceipt)
     Telegram-->>User: Deliver 🎯 TACTICAL WEDGE STRATEGY
 ```
-
----
-
-## VIEW 3: Target Architecture - Autonomous Knowledge Store & Inter-Agent Handoff
-
-**Goal:** Delineate the future expansion options for persistent memory, event-driven agent handoffs, automated scheduling, and communication boundaries.
-
-### 1. Persistence & Shared Knowledge Store Options
-
-| Feature | Option A: Azure Blob/Table Storage (Recommended / Zero-Cost) | Option B: Azure Cosmos DB + AI Search (Vector Store) |
-| :--- | :--- | :--- |
-| **Cost Profile** | $0.00 / month (Included in Azure Storage Free Tier) | ~$25–$50 / month static provisioned cost |
-| **Data Models** | JSON blobs & Key-Value tables (`market-intel`, `wedge-plans`, `candidate-profile`, `daily-ledger`) | NoSQL JSON Documents + Vector Embeddings (`text-embedding-3-small`) |
-| **Use Case** | Fast snapshot storage, daily state handover, historical ledger querying | Semantic search across 1000s of job postings to match candidate skill embeddings |
-| **Recommendation** | **Phase 1 Target**: Native Azure Table & Blob Storage fits existing zero-cost infrastructure perfectly. | **Phase 2 Expansion**: Upgrade when market intel volume exceeds 10,000 items. |
-
----
-
-### 2. Inter-Agent Communication & Handoff Models
-
-#### A. Current Synchronous In-Process Routing (MVP State)
-- `AgentOrchestrator` handles all routing directly in-memory upon Telegram HTTP webhooks.
-- *Pros*: Zero latency overhead, simple debugging.
-- *Cons*: User must manually request `/scout` or `/wedge`; no autonomous background execution.
-
-#### B. Target Event-Driven Asynchronous Handoff (Production Expansion Target)
-- **Scout Ingestion Cron (`TimerTrigger`)**: Runs automatically at midnight (e.g. `0 0 0 * * *`). Scrapes market RSS, writes `RAW_MARKET_INTEL` snapshot to Blob Storage (`market-intel/YYYY-MM-DD.json`), and publishes a `ScoutIntelFoundEvent` to Azure Storage Queue (`scout-events`).
-- **Wedge Strategist Worker (`QueueTrigger`)**: Wakes up when `ScoutIntelFoundEvent` arrives. Reads candidate profile + intel from Blob Storage, executes `wedge_prompt.md`, saves generated strategy to `wedge-plans/YYYY-MM-DD.json`, and publishes `WedgeStrategyCreatedEvent`.
-- **Drill Sergeant Briefing Cron (`TimerTrigger`)**: Runs automatically every morning at 7:00 AM (e.g. `0 0 7 * * *`). Reads latest `WedgePlan` + candidate daily tasks from storage, compiles morning audio transcript, calls MCP TTS server (`app-drillsergeant-tts-7626`), and dispatches native voice note to user's Telegram.
-
-```mermaid
-graph TD
-    subgraph "1. Midnight Scanning (Agent 2)"
-        Timer1["TimerTrigger (0 0 0 * * *)"] --> ScoutSvc["RssScoutService"]
-        ScoutSvc -->|"HTTP GET"| RSS["Job Boards / Tech RSS"]
-        ScoutSvc -->|"Save Market Snapshot"| KnowledgeStore[("Azure Knowledge Store<br/>(Blob / Table Storage)<br/>• market-intel/<br/>• wedge-plans/<br/>• candidate-profile/<br/>• user-state/")]
-        ScoutSvc -->|"Publish Event"| ScoutQueue["Storage Queue (scout-events)"]
-    end
-    
-    subgraph "2. Strategic Planning (Agent 3)"
-        ScoutQueue -->|"Queue Trigger"| WedgeWorker["WedgeStrategistWorker"]
-        WedgeWorker -->|"Read Intel & Profile"| KnowledgeStore
-        WedgeWorker -->|"Call Azure OpenAI (wedge_prompt)"| AzureOpenAI["Azure OpenAI (gpt-4.1-nano)"]
-        WedgeWorker -->|"Save 4-Section Strategy"| KnowledgeStore
-        WedgeWorker -->|"Publish Event"| PlanQueue["Storage Queue (plan-events)"]
-    end
-    
-    subgraph "3. Daily Morning Briefing (Agent 1)"
-        Timer2["TimerTrigger (0 0 7 * * *)"] --> DrillWorker["DrillSergeantBriefingWorker"]
-        DrillWorker -->|"Read Latest Plan & Tasks"| KnowledgeStore
-        DrillWorker -->|"Generate Audio Brief"| CloudMCP["Cloud MCP TTS Server"]
-        CloudMCP -->|"Transcode & Dispatch"| Telegram["Telegram App (Native Voice Note)"]
-    end
-```
-
----
-
-### 3. User Communication Boundaries
-
-- **Single Commander Model (Recommended)**: 
-  - **Drill Sergeant (Agent 1)** remains the single primary interface to the user. Agents 2 and 3 operate as background intelligence officers.
-  - The daily morning audio brief synthesizes the Scout findings and Wedge strategy into a cohesive, high-intensity vocal brief.
-  - Manual commands (`/scout`, `/wedge`, `/costs`) remain available as on-demand diagnostic commands.
 
 ---
 
@@ -176,5 +150,5 @@ graph TD
 - ✅ **Completed**: Agent 2 (`RssScoutService`) live RSS market intel parser (`/scout`).
 - ✅ **Completed**: Agent 3 (`TacticalWedgeService`) Surgical MVP Strategy Planner (`/plan` / `/wedge`).
 - ✅ **Completed**: Robust command parsing (`mainCmd` extraction stripping `@botname` suffixes).
-- ⏳ **Phase 1 Next Milestone**: Implement Azure Blob/Table Storage `KnowledgeBaseService` to persist `RAW_MARKET_INTEL` and `WEDGE_PLAN` snapshots across sessions.
+- ✅ **Completed**: **Phase 1 Storage MVP** - Azure Blob Storage `StorageKnowledgeService` decoupling user transcript state from ephemeral memory, resolving serverless cold-start bugs. Candidate profiles injected from blob storage.
 - ⏳ **Phase 2 Next Milestone**: Add `TimerTrigger` CRON schedules for autonomous midnight scouting and 7:00 AM morning voice note briefings.

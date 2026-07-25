@@ -63,10 +63,12 @@ graph TD
 
 ## 3. Autonomous Knowledge Base & Inter-Agent Handoff Expansion
 
-Currently, Agent 3 dynamically fetches Agent 2's RSS feed on-demand. To evolve into a fully autonomous multi-agent system, the architecture will add:
+Currently, Agent 3 dynamically fetches Agent 2's RSS feed on-demand. To evolve into a fully autonomous multi-agent system, the architecture is expanding in phases.
 
-1. **Persistent Knowledge Store**:
-   - Azure Table/Blob Storage containers (`market-intel/`, `wedge-plans/`, `user-state/`) to persist historical job findings, candidate resume progression, and past strategy blueprints.
+1. **Persistent Knowledge Store (Active)**:
+   - Azure Blob Storage via `StorageKnowledgeService` is currently active.
+   - It persists `candidate-profile/{chatId}-resume.md` to inject specific candidate data into Agent 3's strategy generation.
+   - It stores ephemeral system memory in `user-state/{chatId}-last-script.txt` for the TTS `/speak` engine, resolving serverless cold-start data wipes.
 2. **Event-Driven Handoff**:
    - Scout runs via `TimerTrigger` at midnight -> Writes `RAW_MARKET_INTEL` snapshot to Knowledge Store -> Publishes `ScoutIntelFoundEvent`.
    - Tactical Wedge Strategist wakes up on `ScoutIntelFoundEvent` -> Reads candidate profile & intel -> Formulates 4-section plan -> Saves to Knowledge Store.

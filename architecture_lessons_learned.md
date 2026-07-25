@@ -94,3 +94,18 @@ The challenges below are presented in the chronological order of their discovery
 * Incoming telemetry or webhooks drop operational intents directly into an immutable **Azure Storage Queue** (`telegram-messages`) and yield immediate `200 OK` HTTP responses.
 * Background Azure Function workers dequeue and process the scripts independently.
 * **Result:** Eliminated data drop vulnerabilities during container wake-up cycles, prevented HTTP timeouts, and properly separated cold-start telemetry from actual webhook payload processing.
+
+---
+
+## 7. In-Memory State vs. Serverless Cold Starts
+**The Context:** The orchestrator relied on in-memory memory persistence to link two distinct commands together (e.g., generating a motivational script and then calling `/speak` to synthesize it into audio).
+
+**The Challenge:** The `/speak` command often failed, reporting that no script was found in memory, even if one had just been generated seconds prior.
+
+**The Root Cause:** The system used a `private static string _lastGeneratedScript` field within the Azure Function runtime. In the F1 Free Tier, the worker host frequently spins down to zero after processing an event. When the user sent the subsequent `/speak` command, the worker experienced a cold start, completely wiping all static memory variables and losing the transcript.
+
+**The Solution:** Eliminated all static, in-memory state fields from the orchestrator logic.
+* Developed an `IStorageKnowledgeService` backed by the `Azure.Storage.Blobs` SDK.
+* All generated agent transcripts are now persisted asynchronously to the `user-state` blob container using the `{chatId}` as the unique identifier.
+* When `/speak` is called, the orchestrator retrieves the state from blob storage instead of ephemeral memory.
+* **Result:** True serverless resilience. Commands can be decoupled by seconds or days, and the system reliably maintains user state across compute cold starts.
