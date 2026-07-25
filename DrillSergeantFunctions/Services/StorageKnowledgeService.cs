@@ -83,5 +83,89 @@ namespace DrillSergeantFunctions.Services
                 return "Candidate Profile not yet uploaded.";
             }
         }
+
+        public async Task SaveMarketIntelAsync(string dateKey, string intel)
+        {
+            try
+            {
+                var containerClient = _blobServiceClient.GetBlobContainerClient("market-intel");
+                await containerClient.CreateIfNotExistsAsync();
+
+                var blobClient = containerClient.GetBlobClient($"{dateKey}.json");
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(intel ?? string.Empty));
+                await blobClient.UploadAsync(stream, overwrite: true);
+
+                _logger.LogInformation("Saved market intel for date {DateKey} to market-intel blob storage.", dateKey);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to save market intel for date {DateKey}.", dateKey);
+                throw;
+            }
+        }
+
+        public async Task<string?> GetMarketIntelAsync(string dateKey)
+        {
+            try
+            {
+                var containerClient = _blobServiceClient.GetBlobContainerClient("market-intel");
+                var blobClient = containerClient.GetBlobClient($"{dateKey}.json");
+
+                if (!await blobClient.ExistsAsync())
+                {
+                    return null;
+                }
+
+                var response = await blobClient.DownloadContentAsync();
+                return response.Value.Content.ToString();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error retrieving market intel for date {DateKey}.", dateKey);
+                return null;
+            }
+        }
+
+        public async Task SaveWedgePlanAsync(string dateKey, string plan)
+        {
+            try
+            {
+                var containerClient = _blobServiceClient.GetBlobContainerClient("wedge-plans");
+                await containerClient.CreateIfNotExistsAsync();
+
+                var blobClient = containerClient.GetBlobClient($"{dateKey}.json");
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(plan ?? string.Empty));
+                await blobClient.UploadAsync(stream, overwrite: true);
+
+                _logger.LogInformation("Saved wedge plan for date {DateKey} to wedge-plans blob storage.", dateKey);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to save wedge plan for date {DateKey}.", dateKey);
+                throw;
+            }
+        }
+
+        public async Task<string?> GetWedgePlanAsync(string dateKey)
+        {
+            try
+            {
+                var containerClient = _blobServiceClient.GetBlobContainerClient("wedge-plans");
+                var blobClient = containerClient.GetBlobClient($"{dateKey}.json");
+
+                if (!await blobClient.ExistsAsync())
+                {
+                    return null;
+                }
+
+                var response = await blobClient.DownloadContentAsync();
+                return response.Value.Content.ToString();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error retrieving wedge plan for date {DateKey}.", dateKey);
+                return null;
+            }
+        }
     }
 }

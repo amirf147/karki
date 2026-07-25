@@ -255,24 +255,29 @@ Telegram's `sendVoice` API strictly requires **OGG OPUS** format. Standard `.wav
 
 ### 4.7 Unit Economics & Billing Engine (`BillingService.cs`)
 
-`BillingService.cs` calculates and tracks exact transaction micro-costs across 6 dimensions to prevent surprise cloud bills:
+`BillingService.cs` implements a **Hybrid Billing Model** that calculates and tracks both event-driven transactional micro-costs and fixed baseline infrastructure fees (like Azure Container Registry):
 
-$$\text{Total Cost} = \text{Cost}_{\text{LLM}} + \text{Cost}_{\text{Queue}} + \text{Cost}_{\text{BlobUpload}} + \text{Cost}_{\text{BlobRead}} + \text{Cost}_{\text{TTS}}$$
+$$\text{Total Cost} = \text{Cost}_{\text{ACR (Fixed Baseline)}} + \text{Cost}_{\text{LLM}} + \text{Cost}_{\text{Queue}} + \text{Cost}_{\text{BlobUpload}} + \text{Cost}_{\text{BlobRead}} + \text{Cost}_{\text{KeyVault}} + \text{Cost}_{\text{TTS}}$$
+
+#### Why Baseline Costs (ACR) Were Initially Omitted & How We Solved It
+Event-driven loggers only trigger when a user sends a message. Because **Azure Container Registry (ACR Basic SKU: `crdrillsergeant7626`)** incurs a fixed daily recurring fee of ~$0.167/day ($5.00/month) at the subscription level regardless of incoming webhooks, an event-only ledger omitted it. `BillingService.cs` was upgraded to compute elapsed days and automatically inject the ACR Basic SKU daily rate into `/costs` reports.
 
 #### Granular Pricing Dimensions
 
-| Dimension | SKU / Resource Target | Rate Unit Cost |
-| :--- | :--- | :--- |
-| **Azure OpenAI Input** | `gpt-4.1-nano` | $0.00000015 per token |
-| **Azure OpenAI Output** | `gpt-4.1-nano` | $0.00000060 per token |
-| **Azure Queue Operations** | `telegram-messages` | $0.00000004 per op (Enqueue/Dequeue) |
-| **Azure Blob Upload** | `audio-briefs`, `user-state` | $0.000005 per upload op |
-| **Azure Blob SAS Read** | `audio-briefs`, `user-state` | $0.0000004 per read op |
-| **Azure Speech Synthesis** | Azure Cognitive Speech (`F0`) | $0.000016 per character (tracked against 500k free/mo) |
-| **Gemini TTS Synthesis** | Google Gemini API | $0.00000000 (Free Developer Tier) |
-| **Telegram Compute** | Function App (`F1`) | $0.00000000 (Included in 1M free executions) |
+| Dimension | SKU / Resource Target | Rate Unit Cost | Type |
+| :--- | :--- | :--- | :--- |
+| **Azure Container Registry** | `crdrillsergeant7626` (Basic SKU) | **$0.167000 / day** (~$5.00/month) | Fixed Baseline |
+| **Azure OpenAI Input** | `gpt-4.1-nano` | $0.00000015 per token | Transactional |
+| **Azure OpenAI Output** | `gpt-4.1-nano` | $0.00000060 per token | Transactional |
+| **Azure Queue Operations** | `telegram-messages` | $0.00000004 per op (Enqueue/Dequeue) | Transactional |
+| **Azure Blob Upload** | `audio-briefs`, `user-state` | $0.000005 per upload op | Transactional |
+| **Azure Blob SAS Read** | `audio-briefs`, `user-state` | $0.0000004 per read op | Transactional |
+| **Azure Key Vault Ops** | `kv-drillsergeant-7626` | $0.0000003 per operation | Transactional |
+| **Azure Speech Synthesis** | Azure Cognitive Speech (`F0`) | $0.000016 per character (tracked against 500k free/mo) | Transactional |
+| **Gemini TTS Synthesis** | Google Gemini API | $0.00000000 (Free Developer Tier) | Free Tier |
+| **Telegram Compute** | Function App (`F1`) | $0.00000000 (Included in 1M free executions) | Free Tier |
 
-Sending `/costs` directly invokes `_billingService.GetCostSummaryAsync()`, reading `billing-ledger/ledger.json` to return real-time 24-hour and total cumulative statistics to Telegram.
+Sending `/costs` directly invokes `_billingService.GetCostSummaryAsync()`, reading `billing-ledger/ledger.json` and combining fixed infrastructure baseline fees with transactional micro-costs to return real-time 24-hour and total cumulative statistics to Telegram.
 
 ---
 
@@ -453,10 +458,18 @@ To inspect or control cloud computing resources and manage student account budge
 
 ---
 
-## 🏁 Summary Checklist for Master Navigators
+## 🏁 Summary Checklist & Future Feature Roadmap
 
 - ✅ **Ingestion**: Decoupled HTTP Webhooks push Base64 payloads to Storage Queues for fast `200 OK` returns.
 - ✅ **Execution**: Queue Trigger invokes `AgentOrchestrator` to route commands to Agent 1, 2, or 3.
-- ✅ **Persistence**: `StorageKnowledgeService` reads/writes state to `user-state` and `candidate-profile` blob containers, eliminating serverless cold-start data wipes.
+- ✅ **Persistence**: `StorageKnowledgeService` reads/writes state to `user-state`, `candidate-profile`, `market-intel`, and `wedge-plans` blob containers, eliminating serverless cold-start data wipes.
 - ✅ **Voice Pipeline**: MCP TTS Server synthesizes audio -> Private SAS tokens secure access -> Docker container `ffmpeg` transcodes `.wav` to native Telegram `.ogg` OPUS notes.
-- ✅ **Economics**: `BillingService` tracks real-time micro-costs to `billing-ledger/ledger.json`, accessible anytime via `/costs`.
+- ✅ **Economics**: `BillingService` tracks real-time micro-costs and fixed ACR baseline fees to `billing-ledger/ledger.json`, accessible anytime via `/costs`.
+- ✅ **Autonomous Morning Briefing**: `MorningBriefingTimerFunction` (`[TimerTrigger("0 0 6 * * *")]`) automatically executes the Scout -> Wedge -> Drill Sergeant Briefing pipeline every morning, delivering text + native voice notes to Telegram. On-demand `/morning` command available anytime.
+
+### 🌟 Future Nice-To-Have Features Roadmap
+1. **Telegram Voice Input (Speech-to-Text / Whisper Integration)**:
+   - **Concept**: Allow users to send native Telegram voice messages to the bot instead of typing text.
+   - **Architecture**: `TelegramWebhookFunction` detects `voice` payloads -> downloads `.ogg` file -> delegates to Azure OpenAI Audio / Whisper API (`POST /v1/audio/transcriptions`) -> converts speech to text -> routes decoded text to `AgentOrchestrator`.
+2. **Cosmos DB Vector Embeddings (Phase 3 Market Intel Search)**:
+   - Upgrade from Blob snapshots to Cosmos DB + Azure AI Search when market intel volume exceeds 10,000 listings.

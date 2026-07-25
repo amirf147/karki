@@ -275,6 +275,13 @@ namespace DrillSergeantFunctions
                 return;
             }
 
+            if (mainCmd == "/morning" || mainCmd == "morning" || mainCmd == "/briefing" || mainCmd == "briefing" || mainCmd == "/daily")
+            {
+                _logger.LogInformation("Morning briefing command received for ChatId: {ChatId}", chatId);
+                await ExecuteMorningBriefingAsync(chatId, forceRefresh: false, preferredProvider: preferredProvider);
+                return;
+            }
+
             if (mainCmd == "/speak" || mainCmd == "/audio" || mainCmd == "/play" || mainCmd == "/generate")
             {
                 string? lastScript = await _storageKnowledgeService.GetLastScriptAsync(chatId);
@@ -523,6 +530,67 @@ namespace DrillSergeantFunctions
             }
 
             return url;
+        }
+
+        public async Task ExecuteMorningBriefingAsync(long chatId, bool forceRefresh = false, string preferredProvider = "gemini")
+        {
+            _logger.LogInformation("Executing Morning Briefing for ChatId: {ChatId}", chatId);
+            string dateKey = DateTime.UtcNow.ToString("yyyy-MM-dd");
+
+            string? wedgePlan = forceRefresh ? null : await _storageKnowledgeService.GetWedgePlanAsync(dateKey);
+
+            if (string.IsNullOrEmpty(wedgePlan))
+            {
+                _logger.LogInformation("No cached wedge plan found for date {DateKey}. Running Scout & Wedge pipeline...", dateKey);
+
+                // Step 1: Agent 2 (Scout)
+                string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
+                await _storageKnowledgeService.SaveMarketIntelAsync(dateKey, rawIntel);
+
+                // Step 2: Agent 3 (Wedge Strategist)
+                string candidateProfile = await _storageKnowledgeService.GetCandidateProfileAsync(chatId);
+                if (candidateProfile == "Candidate Profile not yet uploaded.")
+                {
+                    candidateProfile = MockCandidateProfile;
+                }
+
+                var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, candidateProfile);
+                wedgePlan = wedgeResult.StrategyText;
+
+                await _storageKnowledgeService.SaveWedgePlanAsync(dateKey, wedgePlan);
+            }
+            else
+            {
+                _logger.LogInformation("Retrieved existing wedge plan from blob storage for date {DateKey}.", dateKey);
+            }
+
+            // Step 3: Agent 1 (Drill Sergeant Morning Vocal Briefing)
+            string briefingPrompt = $"[MORNING BRIEFING INSTRUCTION]: Synthesize the following Tactical Wedge Strategy into a 30-second high-intensity, aggressive military morning briefing to the user. Demand immediate execution today!\n\n[STRATEGY PLAN]:\n{wedgePlan}";
+
+            List<ChatMessage> history = new List<ChatMessage>
+            {
+                new SystemChatMessage(_systemPrompt),
+                new UserChatMessage(briefingPrompt)
+            };
+
+            var agentResult = await CallAgentAsync(history);
+            string vocalScript = agentResult.Text;
+
+            await _storageKnowledgeService.SaveLastScriptAsync(chatId, vocalScript);
+
+            string header = $"🌅 **[DAILY MORNING BRIEFING - {dateKey}]**\n\n🎯 **TODAY'S TACTICAL STRATEGY:**\n{wedgePlan}\n\n📢 **DRILL SERGEANT BRIEFING:**\n{vocalScript}";
+            await _telegramService.SendTextMessageAsync(chatId, header);
+
+            try
+            {
+                string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, vocalScript);
+                wavFilePath = SignBlobUrlIfPrivate(wavFilePath);
+                await _telegramService.SendAudioMessageAsync(vocalScript, wavFilePath, chatId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to deliver voice note for morning briefing.");
+            }
         }
     }
 }

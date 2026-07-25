@@ -113,8 +113,8 @@ namespace DrillSergeantFunctions.Services
                 }
 
                 // Summarize costs
-                double totalCost = 0.0;
-                double cost24h = 0.0;
+                double totalTransactionalCost = 0.0;
+                double transactionalCost24h = 0.0;
                 
                 // Group totals
                 var totalBreakdown = new Dictionary<string, (double Cost, double Usage, string Unit)>();
@@ -125,12 +125,19 @@ namespace DrillSergeantFunctions.Services
                 var monthStart = new DateTime(DateTime.UtcNow.Year, DateTime.UtcNow.Month, 1);
                 var cutoff24h = DateTime.UtcNow.AddDays(-1);
 
+                DateTime earliestTimestamp = DateTime.UtcNow;
+
                 foreach (var tx in transactions)
                 {
-                    totalCost += tx.CostUsd;
+                    totalTransactionalCost += tx.CostUsd;
+                    if (tx.Timestamp < earliestTimestamp)
+                    {
+                        earliestTimestamp = tx.Timestamp;
+                    }
+
                     if (tx.Timestamp >= cutoff24h)
                     {
-                        cost24h += tx.CostUsd;
+                        transactionalCost24h += tx.CostUsd;
                     }
 
                     if (tx.ServiceType == "Azure Cognitive Speech (TTS)" && tx.Timestamp >= monthStart)
@@ -161,49 +168,48 @@ namespace DrillSergeantFunctions.Services
                     }
                 }
 
+                // Fixed Baseline Infrastructure Costs (ACR Basic SKU @ ~$0.167/day / ~$5.00/mo)
+                const double acrDailyRateUsd = 0.167;
+                double acr24hCost = acrDailyRateUsd;
+                
+                double totalElapsedDays = Math.Max(1.0, (DateTime.UtcNow - earliestTimestamp).TotalDays);
+                double acrCumulativeCost = acrDailyRateUsd * totalElapsedDays;
+
+                double totalCost24h = transactionalCost24h + acr24hCost;
+                double totalCumulativeCost = totalTransactionalCost + acrCumulativeCost;
+
                 var sb = new StringBuilder();
                 sb.AppendLine("💳 **Tactical Billing & Cost Ledger**");
-                sb.AppendLine($"Scope: `drill-sergeant-rg` (Real-time tracking)");
+                sb.AppendLine($"Scope: `drill-sergeant-rg` (Hybrid: Transactional + Infrastructure Baseline)");
                 sb.AppendLine("----------------------------------");
                 
                 sb.AppendLine("**📊 Last 24 Hours Breakdown:**");
-                if (breakdown24h.Count == 0)
+                sb.AppendLine($"• **Azure Container Registry (ACR)**: ${acr24hCost:F6} (Fixed Basic SKU: $0.167/day)");
+                foreach (var kvp in breakdown24h)
                 {
-                    sb.AppendLine("• No activity recorded in the last 24 hours.");
+                    string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
+                    sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
                 }
-                else
-                {
-                    foreach (var kvp in breakdown24h)
-                    {
-                        string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
-                        sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
-                    }
-                }
-                sb.AppendLine($"**Total 24h Cost**: ${cost24h:F6}");
+                sb.AppendLine($"**Total 24h Operational Cost**: ${totalCost24h:F6}");
                 sb.AppendLine();
 
                 sb.AppendLine("**📈 Cumulative Breakdown (Since Inception):**");
-                if (totalBreakdown.Count == 0)
+                sb.AppendLine($"• **Azure Container Registry (ACR)**: ${acrCumulativeCost:F6} ({totalElapsedDays:F1} days @ $0.167/day)");
+                foreach (var kvp in totalBreakdown)
                 {
-                    sb.AppendLine("• No historical activity recorded.");
+                    string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
+                    sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
                 }
-                else
-                {
-                    foreach (var kvp in totalBreakdown)
-                    {
-                        string formattedUsage = FormatUsage(kvp.Value.Usage, kvp.Value.Unit);
-                        sb.AppendLine($"• **{kvp.Key}**: ${kvp.Value.Cost:F6} ({formattedUsage})");
-                    }
-                }
-                sb.AppendLine($"**Total Cumulative Cost**: ${totalCost:F6}");
+                sb.AppendLine($"**Total Cumulative Cost**: ${totalCumulativeCost:F6}");
                 sb.AppendLine("----------------------------------");
 
-                sb.AppendLine("**🎁 Free Tier Allocations:**");
+                sb.AppendLine("**🎁 Free Tier Allocations & Baseline Fees:**");
                 double remainingTts = Math.Max(0.0, 500000.0 - azureTtsMonthChars);
                 sb.AppendLine($"• **Azure TTS Characters**: {azureTtsMonthChars:N0} / 500,000 used (Remaining: {remainingTts:N0} characters)");
-                sb.AppendLine($"• **Compute Execution (F1 Plan)**: Active (100% Free compute)");
+                sb.AppendLine($"• **Compute Execution (F1 Plan)**: Active (100% Free compute execution)");
+                sb.AppendLine($"• **Container Registry SKU**: Basic ($0.167/day baseline fee)");
                 sb.AppendLine("----------------------------------");
-                sb.AppendLine($"*Note: This ledger logs transactional API usage directly inside the runtime hot path.*");
+                sb.AppendLine($"*Note: Hybrid billing tracks both event-driven transactional micro-costs (tokens, ops) and fixed infrastructure baseline fees (ACR).*");
 
                 return sb.ToString();
             }

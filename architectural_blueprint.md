@@ -228,4 +228,5 @@ graph TD
 - ✅ **Completed**: Agent 3 (`TacticalWedgeService`) Surgical MVP Strategy Planner (`/plan` / `/wedge`).
 - ✅ **Completed**: Robust command parsing (`mainCmd` extraction stripping `@botname` suffixes).
 - ✅ **Completed**: **Phase 1 Storage MVP** - Implemented `IStorageKnowledgeService` & `StorageKnowledgeService` using Azure Blob Storage. Ephemeral user transcript state saved to `user-state/{chatId}-last-script.txt`, candidate profiles loaded from `candidate-profile/{chatId}-resume.md`, resolving serverless cold-start data wipes.
-- ⏳ **Phase 2 Next Milestone**: Add `TimerTrigger` CRON schedules for autonomous midnight scouting and 7:00 AM morning voice note briefings.
+- ✅ **Completed**: **Phase 2 Autonomous Morning Briefing** - Added `MorningBriefingTimerFunction` (`[TimerTrigger("0 0 6 * * *")]`) and `/morning` on-demand command routing. Scout -> Wedge -> Drill Sergeant pipeline executes automatically, saving snapshots to `market-intel/` and `wedge-plans/` blob containers and delivering text + native voice notes to Telegram.
+- 💡 **Nice-To-Have Roadmap**: **Telegram Voice Input (Whisper STT Integration)** - Intercepting native voice notes sent to Telegram bot and transcribing audio to text via Azure OpenAI Audio API.
