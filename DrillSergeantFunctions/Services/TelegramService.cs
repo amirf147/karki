@@ -39,7 +39,7 @@ namespace DrillSergeantFunctions.Services
             return Task.CompletedTask;
         }
 
-        public async Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null, bool includeTextTranscript = true)
+        public async Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null, bool includeTextTranscript = false)
         {
             var logs = new System.Collections.Generic.List<string>();
             long? targetChatId = chatId ?? _lastChatId ?? _defaultChatId;
@@ -133,6 +133,19 @@ namespace DrillSergeantFunctions.Services
                 
                 form.Add(streamContent, fileField, Path.GetFileName(oggFilePath));
                 form.Add(new StringContent(targetChatId.Value.ToString()), "chat_id");
+
+                var replyMarkup = new
+                {
+                    keyboard = new[]
+                    {
+                        new[] { new { text = "🌅 /morning" }, new { text = "🎯 /wedge" } },
+                        new[] { new { text = "📡 /scout" }, new { text = "💳 /costs" }, new { text = "🔊 /speak" } }
+                    },
+                    resize_keyboard = true,
+                    is_persistent = true
+                };
+                string replyMarkupJson = JsonSerializer.Serialize(replyMarkup);
+                form.Add(new StringContent(replyMarkupJson), "reply_markup");
 
                 var response = await _httpClient.PostAsync(url, form);
                 if (response.IsSuccessStatusCode)
