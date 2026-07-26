@@ -258,10 +258,23 @@ namespace DrillSergeantFunctions.Services
         public async Task SendTextMessageAsync(long chatId, string text)
         {
             string url = $"https://api.telegram.org/bot{_botToken}/sendMessage";
+            
+            var replyMarkup = new
+            {
+                keyboard = new[]
+                {
+                    new[] { new { text = "🌅 /morning" }, new { text = "🎯 /wedge" } },
+                    new[] { new { text = "📡 /scout" }, new { text = "💳 /costs" }, new { text = "🔊 /speak" } }
+                },
+                resize_keyboard = true,
+                is_persistent = true
+            };
+
             var payload = new
             {
                 chat_id = chatId,
-                text = text
+                text = text,
+                reply_markup = replyMarkup
             };
 
             string json = JsonSerializer.Serialize(payload);

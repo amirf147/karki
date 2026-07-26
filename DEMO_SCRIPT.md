@@ -61,27 +61,27 @@ When the script transitions to code cutaways, highlight these exact files and li
 
 ### Cutaway 1: Webhook Queue Decoupled Ingestion (0:22 - 0:26)
 - **File**: `DrillSergeantFunctions/TelegramWebhookFunction.cs`
-- **Lines to Highlight**: [L45-L56](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/DrillSergeantFunctions/TelegramWebhookFunction.cs#L45-L56)
+- **Lines to Highlight**: [L45-L56](DrillSergeantFunctions/TelegramWebhookFunction.cs#L45-L56)
 - **What it Proves**: Shows how incoming webhooks bypass heavy LLM loops, serialize Base64 JSON payloads into Azure Storage Queues (`telegram-messages`), and immediately return HTTP `200 OK` in <50ms.
 
 ### Cutaway 2: Reservation Lock & 3-Agent Triad (0:26 - 0:30)
 - **File**: `DrillSergeantFunctions/AgentOrchestrator.cs`
-- **Lines to Highlight**: [L542-L572](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/DrillSergeantFunctions/AgentOrchestrator.cs#L542-L572)
+- **Lines to Highlight**: [L542-L572](DrillSergeantFunctions/AgentOrchestrator.cs#L542-L572)
 - **What it Proves**: Shows the `IN_PROGRESS` atomic reservation marker preventing concurrent duplicate execution, followed by Agent 2 (Sense / RSS Scout) -> Agent 3 (Plan / Tactical Wedge) -> Agent 1 (Act / Vocal Briefing).
 
 ### Cutaway 3: Cold-Start Blob Storage Resilience (0:30 - 0:34)
 - **File**: `DrillSergeantFunctions/Services/StorageKnowledgeService.cs`
-- **Lines to Highlight**: [L25-L50](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/DrillSergeantFunctions/Services/StorageKnowledgeService.cs#L25-L50)
+- **Lines to Highlight**: [L25-L50](DrillSergeantFunctions/Services/StorageKnowledgeService.cs#L25-L50)
 - **What it Proves**: Shows how `user-state`, `candidate-profile`, `market-intel`, and `wedge-plans` blob containers prevent serverless compute cold-start data wipes.
 
 ### Cutaway 4: In-Container Edge FFmpeg Transcoding (0:34 - 0:38)
 - **File**: `DrillSergeantFunctions/Services/TelegramService.cs`
-- **Lines to Highlight**: [L186-L225](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/DrillSergeantFunctions/Services/TelegramService.cs#L186-L225)
+- **Lines to Highlight**: [L186-L225](DrillSergeantFunctions/Services/TelegramService.cs#L186-L225)
 - **What it Proves**: Shows Linux `chmod +x` permissions on bundled `binaries/ffmpeg` executing in-container transcoding from `.wav` to native Telegram `.ogg` OPUS format.
 
 ### Cutaway 5: Managed Identity & Zero-Trust Auth (0:38 - 0:44)
 - **File**: `DrillSergeantFunctions/Program.cs`
-- **Lines to Highlight**: [L23-L38](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/DrillSergeantFunctions/Program.cs#L23-L38)
+- **Lines to Highlight**: [L23-L38](DrillSergeantFunctions/Program.cs#L23-L38)
 - **What it Proves**: Shows `DefaultAzureCredential` authenticating BlobServiceClient and Key Vault without hardcoded secrets.
 
 ---
@@ -105,4 +105,4 @@ To make the Telegram chat interface look like an **Executive Command Center** ra
 Highlight in your post description or video closing:
 - **Built in Antigravity IDE**: Created using autonomous agentic pair-programming workflows.
 - **Automated Deployment Pipeline**: Single-command cloud deployment via `deploy.ps1` (compiling Release build, stripping Linux path slashes, zip packaging, and deploying to Azure Function App `func-drillsergeant-7626`).
-- **Comprehensive Documentation**: Complete single-source-of-truth Master System Wiki ([WIKI.md](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/WIKI.md)) and Architectural Blueprint ([architectural_blueprint.md](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/architectural_blueprint.md)).
+- **Comprehensive Documentation**: Complete single-source-of-truth Master System Wiki ([WIKI.md](WIKI.md)) and Architectural Blueprint ([architectural_blueprint.md](architectural_blueprint.md)).

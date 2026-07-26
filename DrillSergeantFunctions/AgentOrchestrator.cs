@@ -152,8 +152,9 @@ namespace DrillSergeantFunctions
             _logger.LogInformation("Processing User Request.");
 
             string msgLower = userMessage?.Trim().ToLower() ?? "";
-            string firstToken = msgLower.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-            string mainCmd = firstToken.Split('@')[0];
+            string[] tokens = msgLower.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            string commandToken = tokens.FirstOrDefault(t => t.StartsWith("/")) ?? tokens.FirstOrDefault() ?? "";
+            string mainCmd = commandToken.Split('@')[0];
             string receipt = "";
 
             if (mainCmd == "/costs" || mainCmd == "/cost" || mainCmd == "/billing" || mainCmd == "costs")
