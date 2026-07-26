@@ -157,22 +157,40 @@ namespace DrillSergeantFunctions
             string mainCmd = commandToken.Split('@')[0];
             string receipt = "";
 
-            if (mainCmd == "/costs" || mainCmd == "/cost" || mainCmd == "/billing" || mainCmd == "costs")
+            if (mainCmd == "/costs" || mainCmd == "/cost" || mainCmd == "/billing" || mainCmd == "costs" ||
+                mainCmd == "/costs_24h" || mainCmd == "/costs_30d" || mainCmd == "/costs_lifetime" ||
+                msgLower.Contains("24h") || msgLower.Contains("30d") || msgLower.Contains("lifetime"))
             {
-                _logger.LogInformation("Billing/cost request received from Chat ID: {ChatId}", chatId);
+                _logger.LogInformation("Billing/cost request ({Cmd}) received from Chat ID: {ChatId}", mainCmd, chatId);
                 
                 // Log costs command transactions
                 await _billingService.LogTransactionAsync("Process Costs Command", "Telegram Webhook Compute", 0.0, "Processed costs command", 1);
                 await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued costs request", 1);
 
-                string costReport = await _billingService.GetCostSummaryAsync();
+                string viewMode = "summary";
+                if (mainCmd == "/costs_24h" || msgLower.Contains("24h")) viewMode = "24h";
+                else if (mainCmd == "/costs_30d" || msgLower.Contains("30d") || msgLower.Contains("monthly")) viewMode = "30d";
+                else if (mainCmd == "/costs_lifetime" || msgLower.Contains("lifetime") || msgLower.Contains("cumulative")) viewMode = "lifetime";
+
+                string costReport = await _billingService.GetCostSummaryAsync(viewMode);
                 
                 receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
                                  $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}";
 
-                await _telegramService.SendTextMessageAsync(chatId, costReport + receipt);
+                var costKeyboard = new
+                {
+                    keyboard = new[]
+                    {
+                        new[] { new { text = "📊 /costs_24h" }, new { text = "📅 /costs_30d" } },
+                        new[] { new { text = "📈 /costs_lifetime" }, new { text = "🌅 /morning" } }
+                    },
+                    resize_keyboard = true,
+                    is_persistent = true
+                };
+
+                await _telegramService.SendTextMessageAsync(chatId, costReport + receipt, costKeyboard);
                 return;
             }
 

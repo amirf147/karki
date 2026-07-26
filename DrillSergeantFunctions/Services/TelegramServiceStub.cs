@@ -42,7 +42,7 @@ namespace DrillSergeantFunctions.Services
             return Task.FromResult(stubLogs);
         }
 
-        public Task SendTextMessageAsync(long chatId, string text)
+        public Task SendTextMessageAsync(long chatId, string text, object? customReplyMarkup = null)
         {
             _logger.LogInformation("[TELEGRAM STUB] SendTextMessageAsync called. ChatId: {ChatId}, Text: {Text}", chatId, text);
             return Task.CompletedTask;

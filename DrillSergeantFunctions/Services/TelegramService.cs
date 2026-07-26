@@ -268,11 +268,11 @@ namespace DrillSergeantFunctions.Services
             return oggFilePath;
         }
 
-        public async Task SendTextMessageAsync(long chatId, string text)
+        public async Task SendTextMessageAsync(long chatId, string text, object? customReplyMarkup = null)
         {
             string url = $"https://api.telegram.org/bot{_botToken}/sendMessage";
             
-            var replyMarkup = new
+            var defaultReplyMarkup = new
             {
                 keyboard = new[]
                 {
@@ -283,11 +283,12 @@ namespace DrillSergeantFunctions.Services
                 is_persistent = true
             };
 
-            var payload = new
+            var payload = new Dictionary<string, object>
             {
-                chat_id = chatId,
-                text = text,
-                reply_markup = replyMarkup
+                { "chat_id", chatId },
+                { "text", text },
+                { "parse_mode", "Markdown" },
+                { "reply_markup", customReplyMarkup ?? defaultReplyMarkup }
             };
 
             string json = JsonSerializer.Serialize(payload);
@@ -297,7 +298,19 @@ namespace DrillSergeantFunctions.Services
             if (!response.IsSuccessStatusCode)
             {
                 string errorBody = await response.Content.ReadAsStringAsync();
-                _logger.LogError("[TELEGRAM ERROR] sendMessage failed: {Status} - {Body}", response.StatusCode, errorBody);
+                _logger.LogWarning("[TELEGRAM WARNING] sendMessage with parse_mode=Markdown failed: {Status} - {Body}. Retrying in plain text format...", response.StatusCode, errorBody);
+
+                // Fallback: strip parse_mode to ensure message delivery even if markdown entity parsing fails
+                payload.Remove("parse_mode");
+                string fallbackJson = JsonSerializer.Serialize(payload);
+                using var fallbackContent = new StringContent(fallbackJson, Encoding.UTF8, "application/json");
+                var fallbackResponse = await _httpClient.PostAsync(url, fallbackContent);
+
+                if (!fallbackResponse.IsSuccessStatusCode)
+                {
+                    string fallbackError = await fallbackResponse.Content.ReadAsStringAsync();
+                    _logger.LogError("[TELEGRAM ERROR] Plain text sendMessage fallback failed: {Status} - {Body}", fallbackResponse.StatusCode, fallbackError);
+                }
             }
         }
     }
