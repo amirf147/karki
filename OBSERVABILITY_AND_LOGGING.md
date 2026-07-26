@@ -4,22 +4,28 @@ This document outlines the methodologies implemented within the Tactical Agentic
 
 ---
 
-## 1. The Cost Logging Framework
+## 1. The Cost Logging Framework (Hybrid Billing Model)
 
-To prevent unexpected budget exhaustion during automated multi-agent deployments, a custom, high-precision `BillingService` (`IBillingService.cs`) was engineered to capture transactional economics in real-time.
+To prevent unexpected budget exhaustion during automated multi-agent deployments, a custom, high-precision `BillingService` (`IBillingService.cs`) was engineered to capture transactional economics and fixed infrastructure baseline costs in real-time.
 
-The system tracks resource utilization across six granular dimensions:
-1. **Azure OpenAI (LLM)**: Token consumption (input/output) priced at $0.00000015 and $0.00000060 respectively.
-2. **Azure Cognitive Speech (TTS)**: Character serialization usage (for tracking against the 500k free monthly characters tier).
-3. **Gemini Sadachbia Engine (TTS)**: Request invocations (Free Tier).
-4. **Azure Blob Storage**: Blob upload and SAS read operations (Micro-costed at $0.000005/op for uploads, $0.0000004/op for reads).
-5. **Azure Queue Storage**: `telegram-messages` Enqueue/Dequeue operations ($0.00000004/op).
-6. **Telegram Webhook Compute**: Function App executions (Tracking against the 1M free F1 executions).
+### Why Baseline Costs (ACR) Were Initially Omitted & How We Solved It
+Initially, the billing system was designed strictly as an **Event-Driven Transactional Ledger** (logging a transaction only when an incoming Telegram request invoked LLM, Queue, or Blob operations). Because Azure Container Registry (**ACR Basic SKU: `crdrillsergeant7626`**) charges a fixed daily flat fee of ~$0.167/day ($5.00/month) directly at the subscription level—independent of incoming HTTP webhooks—an event-only logger omitted it from runtime receipts.
 
-### Real-Time Ledger Implementation
+To guarantee complete financial accuracy, `BillingService.cs` was upgraded to a **Hybrid Billing Engine** that models both per-transaction micro-costs and fixed daily baseline fees:
+
+1. **Azure Container Registry (ACR)**: Basic SKU fixed baseline fee ($0.167/day or ~$5.00/month), amortized daily.
+2. **Azure OpenAI (LLM)**: Token consumption (input/output) priced at $0.00000015 and $0.00000060 respectively.
+3. **Azure Cognitive Speech (TTS)**: Character serialization usage (for tracking against the 500k free monthly characters tier).
+4. **Gemini Sadachbia Engine (TTS)**: Request invocations (Free Tier).
+5. **Azure Blob Storage**: Blob upload ($0.000005/op) and SAS read operations ($0.0000004/op).
+6. **Azure Queue Storage**: `telegram-messages` Enqueue/Dequeue operations ($0.00000004/op).
+7. **Azure Key Vault**: Secret resolution & Managed Identity token reads ($0.0000003/op).
+8. **Telegram Webhook Compute**: Function App executions (Tracking against the 1M free F1 executions).
+
+### Real-Time Ledger & Hybrid Summary Implementation
 Every major orchestrator checkpoint within `AgentOrchestrator.cs` commits a `LedgerTransaction` to an immutable `ledger.json` blob housed within the `billing-ledger` container in `stdrillsergeant7626`.
 
-Users can retrieve an instantaneous calculation of these economics by sending `/costs` via Telegram. The orchestrator intercepts this, bypassing the LLM, and triggers `_billingService.GetCostSummaryAsync()` to return a 24-hour and cumulative cost breakdown directly to the chat client.
+When a user calls `/costs` via Telegram, `_billingService.GetCostSummaryAsync()` evaluates the ledger history, computes the elapsed active time, and injects the ACR Basic SKU fixed baseline cost ($0.167/day) alongside transactional micro-costs into the 24-hour and cumulative financial reports.
 
 ---
 
