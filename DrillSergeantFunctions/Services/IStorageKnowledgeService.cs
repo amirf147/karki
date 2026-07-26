@@ -11,5 +11,6 @@ namespace DrillSergeantFunctions.Services
         Task<string?> GetMarketIntelAsync(string dateKey);
         Task SaveWedgePlanAsync(string dateKey, string plan);
         Task<string?> GetWedgePlanAsync(string dateKey);
+        Task CleanupOldBlobsAsync(int retentionDays = 30);
     }
 }

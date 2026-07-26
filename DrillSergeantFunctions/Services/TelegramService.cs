@@ -39,7 +39,7 @@ namespace DrillSergeantFunctions.Services
             return Task.CompletedTask;
         }
 
-        public async Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null)
+        public async Task<System.Collections.Generic.List<string>> SendAudioMessageAsync(string textTranscript, string wavFilePath, long? chatId = null, bool includeTextTranscript = true)
         {
             var logs = new System.Collections.Generic.List<string>();
             long? targetChatId = chatId ?? _lastChatId ?? _defaultChatId;
@@ -62,17 +62,20 @@ namespace DrillSergeantFunctions.Services
             _logger.LogInformation("[TELEGRAM] Sending audio brief and transcript to chat {ChatId}...", targetChatId);
             logs.Add($"[INFO] Target Chat ID resolved: {targetChatId}");
 
-            // 1. Send the text transcript
-            try
+            // 1. Send the text transcript (if requested)
+            if (includeTextTranscript && !string.IsNullOrEmpty(textTranscript))
             {
-                logs.Add($"[INFO] Dispatching transcript text to Telegram...");
-                await SendTextMessageAsync(targetChatId.Value, textTranscript);
-                logs.Add($"[INFO] Transcript text dispatched successfully.");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to send text transcript to Telegram.");
-                logs.Add($"[ERROR] Failed to send text transcript: {ex.Message}");
+                try
+                {
+                    logs.Add($"[INFO] Dispatching transcript text to Telegram...");
+                    await SendTextMessageAsync(targetChatId.Value, textTranscript);
+                    logs.Add($"[INFO] Transcript text dispatched successfully.");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to send text transcript to Telegram.");
+                    logs.Add($"[ERROR] Failed to send text transcript: {ex.Message}");
+                }
             }
 
             // 2. Send the synthesized voice file (.wav)

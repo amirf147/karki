@@ -167,5 +167,34 @@ namespace DrillSergeantFunctions.Services
                 return null;
             }
         }
+
+        public async Task CleanupOldBlobsAsync(int retentionDays = 30)
+        {
+            string[] containers = new[] { "market-intel", "wedge-plans", "audio-briefs" };
+            var cutoffDate = DateTimeOffset.UtcNow.AddDays(-retentionDays);
+
+            foreach (var containerName in containers)
+            {
+                try
+                {
+                    var containerClient = _blobServiceClient.GetBlobContainerClient(containerName);
+                    if (!await containerClient.ExistsAsync()) continue;
+
+                    await foreach (var blobItem in containerClient.GetBlobsAsync())
+                    {
+                        if (blobItem.Properties.LastModified.HasValue && blobItem.Properties.LastModified.Value < cutoffDate)
+                        {
+                            var blobClient = containerClient.GetBlobClient(blobItem.Name);
+                            await blobClient.DeleteIfExistsAsync();
+                            _logger.LogInformation("Cleaned up old blob {BlobName} in container {ContainerName}.", blobItem.Name, containerName);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Error cleaning up container {ContainerName}.", containerName);
+                }
+            }
+        }
     }
 }

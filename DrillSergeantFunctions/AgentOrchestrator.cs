@@ -539,25 +539,43 @@ namespace DrillSergeantFunctions
 
             string? wedgePlan = forceRefresh ? null : await _storageKnowledgeService.GetWedgePlanAsync(dateKey);
 
-            if (string.IsNullOrEmpty(wedgePlan))
+            if (wedgePlan == "IN_PROGRESS")
             {
-                _logger.LogInformation("No cached wedge plan found for date {DateKey}. Running Scout & Wedge pipeline...", dateKey);
+                _logger.LogInformation("Morning briefing for date {DateKey} is currently IN_PROGRESS by a concurrent execution. Waiting 5s...", dateKey);
+                await Task.Delay(5000);
+                wedgePlan = await _storageKnowledgeService.GetWedgePlanAsync(dateKey);
+            }
 
-                // Step 1: Agent 2 (Scout)
-                string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
-                await _storageKnowledgeService.SaveMarketIntelAsync(dateKey, rawIntel);
+            if (string.IsNullOrEmpty(wedgePlan) || wedgePlan == "IN_PROGRESS")
+            {
+                _logger.LogInformation("No cached wedge plan found for date {DateKey}. Marking IN_PROGRESS and running Scout & Wedge pipeline...", dateKey);
+                
+                // Set temporary reservation lock to prevent parallel execution during LLM generation
+                await _storageKnowledgeService.SaveWedgePlanAsync(dateKey, "IN_PROGRESS");
 
-                // Step 2: Agent 3 (Wedge Strategist)
-                string candidateProfile = await _storageKnowledgeService.GetCandidateProfileAsync(chatId);
-                if (candidateProfile == "Candidate Profile not yet uploaded.")
+                try
                 {
-                    candidateProfile = MockCandidateProfile;
+                    // Step 1: Agent 2 (Scout)
+                    string rawIntel = await _scoutService.FetchLatestIntelAsync(maxItems: 3);
+                    await _storageKnowledgeService.SaveMarketIntelAsync(dateKey, rawIntel);
+
+                    // Step 2: Agent 3 (Wedge Strategist)
+                    string candidateProfile = await _storageKnowledgeService.GetCandidateProfileAsync(chatId);
+                    if (candidateProfile == "Candidate Profile not yet uploaded.")
+                    {
+                        candidateProfile = MockCandidateProfile;
+                    }
+
+                    var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, candidateProfile);
+                    wedgePlan = wedgeResult.StrategyText;
+
+                    await _storageKnowledgeService.SaveWedgePlanAsync(dateKey, wedgePlan);
                 }
-
-                var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, candidateProfile);
-                wedgePlan = wedgeResult.StrategyText;
-
-                await _storageKnowledgeService.SaveWedgePlanAsync(dateKey, wedgePlan);
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed during morning briefing pipeline generation.");
+                    throw;
+                }
             }
             else
             {
@@ -578,14 +596,16 @@ namespace DrillSergeantFunctions
 
             await _storageKnowledgeService.SaveLastScriptAsync(chatId, vocalScript);
 
+            // Send complete Markdown report ONCE
             string header = $"🌅 **[DAILY MORNING BRIEFING - {dateKey}]**\n\n🎯 **TODAY'S TACTICAL STRATEGY:**\n{wedgePlan}\n\n📢 **DRILL SERGEANT BRIEFING:**\n{vocalScript}";
             await _telegramService.SendTextMessageAsync(chatId, header);
 
+            // Synthesize and send native voice note (pass includeTextTranscript: false to avoid duplicating text transcript)
             try
             {
                 string wavFilePath = await CallMcpTtsToolAsync(preferredProvider, vocalScript);
                 wavFilePath = SignBlobUrlIfPrivate(wavFilePath);
-                await _telegramService.SendAudioMessageAsync(vocalScript, wavFilePath, chatId);
+                await _telegramService.SendAudioMessageAsync(vocalScript, wavFilePath, chatId, includeTextTranscript: false);
             }
             catch (Exception ex)
             {

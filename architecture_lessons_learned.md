@@ -109,3 +109,19 @@ The challenges below are presented in the chronological order of their discovery
 * All generated agent transcripts are now persisted asynchronously to the `user-state` blob container using the `{chatId}` as the unique identifier.
 * When `/speak` is called, the orchestrator retrieves the state from blob storage instead of ephemeral memory.
 * **Result:** True serverless resilience. Commands can be decoupled by seconds or days, and the system reliably maintains user state across compute cold starts.
+
+---
+
+## 8. Race Conditions in Serverless Micro-Services & Audio Pipeline Duplication
+**The Context:** The morning briefing pipeline synthesizes live RSS market intel (Agent 2) and candidate resumes into a 3-part CTO strategy (Agent 3), followed by a vocal debrief (Agent 1) delivered via Telegram text and native `.ogg` audio.
+
+**The Challenge:** When a user invoked `/morning` manually on a fresh day, the bot sent two distinct strategy text reports, two vocal text transcripts, and two separate native voice notes over Telegram.
+
+**The Root Cause:** Two separate flaws collided:
+1. **Internal Text Dispatching in Audio Service**: `TelegramService.SendAudioMessageAsync` contained an internal step that automatically dispatched `textTranscript` as a standalone Telegram text message before sending the audio file. When `AgentOrchestrator` sent the main Markdown header text AND then called `SendAudioMessageAsync`, Telegram received two text messages per execution.
+2. **Race Condition / Concurrent Execution**: Because generating an LLM strategy takes 10–15 seconds, and `SaveWedgePlanAsync` was previously called *after* completion, a concurrent Queue retry or webhook update hit `GetWedgePlanAsync` while the first run was still processing. Seeing `null`, it launched a parallel execution thread, generating a second strategy (AI Research Engineer @ Tether) and sending a second audio file.
+
+**The Solution:** Implemented reservation locking and single-dispatch audio controls:
+* **Reservation Marker**: `AgentOrchestrator` immediately writes an `IN_PROGRESS` reservation marker to `wedge-plans/{dateKey}.json` *before* invoking LLM generation. Parallel executions detect `IN_PROGRESS` and wait, preventing duplicate LLM runs.
+* **Single Dispatch Flag**: Added an `includeTextTranscript: false` parameter to `SendAudioMessageAsync`, suppressing redundant text messages so only ONE comprehensive text strategy report and ONE native `.ogg` voice note are sent.
+* **Result:** Clean, single-delivery briefings with atomic execution reservation.
