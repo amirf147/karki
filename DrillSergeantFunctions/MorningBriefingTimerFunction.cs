@@ -17,7 +17,7 @@ namespace DrillSergeantFunctions
         }
 
         [Function("MorningBriefingTimerFunction")]
-        public async Task Run([TimerTrigger("0 0 4 * * *")] TimerInfo myTimer)
+        public async Task Run([TimerTrigger("0 15 2 * * *")] TimerInfo myTimer)
         {
             _logger.LogInformation("MorningBriefingTimerFunction triggered at {Time}", DateTime.UtcNow);
 
