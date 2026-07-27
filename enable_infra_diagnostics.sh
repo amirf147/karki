@@ -16,7 +16,7 @@ set -e
 # ── Configuration ────────────────────────────────────────────────────────────
 RG="drill-sergeant-rg"
 SUBSCRIPTION_ID="***REDACTED_SUBSCRIPTION_ID***"
-LAW_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/ai_appi-drillsergeant-7626_***REDACTED_APP_INSIGHTS***_managed/providers/Microsoft.OperationalInsights/workspaces/managed-appi-drillsergeant-7626-ws"
+LAW_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RG}/providers/Microsoft.OperationalInsights/workspaces/law-drillsergeant-7626"
 
 KV_NAME="kv-drillsergeant-7626"
 ST_NAME="stdrillsergeant7626"
