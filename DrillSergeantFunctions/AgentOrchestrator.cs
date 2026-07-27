@@ -290,7 +290,7 @@ namespace DrillSergeantFunctions
                                  $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
-                                 $"• OpenAI LLM Completion: ${planOpenAiCost:F8} (Input: {planInputTokens}, Output: {planOutputTokens})";
+                                 $"• Agent 3 (Wedge Strategy LLM): ${planOpenAiCost:F8} (Input: {planInputTokens}, Output: {planOutputTokens})";
 
                 string planResponse = $"🎯 **[TACTICAL WEDGE STRATEGY]**\n\n{strategyText}\n\n📋 **Target Profile**: {candidateProfile}" + receipt;
                 await _telegramService.SendTextMessageAsync(chatId, planResponse);
@@ -568,6 +568,11 @@ namespace DrillSergeantFunctions
                 wedgePlan = await _storageKnowledgeService.GetWedgePlanAsync(dateKey);
             }
 
+            int wedgeInputTokens = 0;
+            int wedgeOutputTokens = 0;
+            double wedgeOpenAiCost = 0.0;
+            bool wedgeWasCached = false;
+
             if (string.IsNullOrEmpty(wedgePlan) || wedgePlan == "IN_PROGRESS")
             {
                 _logger.LogInformation("No cached wedge plan found for date {DateKey}. Marking IN_PROGRESS and running Scout & Wedge pipeline...", dateKey);
@@ -590,7 +595,11 @@ namespace DrillSergeantFunctions
 
                     var wedgeResult = await _wedgeStrategistService.GenerateStrategyAsync(rawIntel, candidateProfile);
                     wedgePlan = wedgeResult.StrategyText;
+                    wedgeInputTokens = wedgeResult.InputTokens;
+                    wedgeOutputTokens = wedgeResult.OutputTokens;
+                    wedgeOpenAiCost = (wedgeInputTokens * CostOpenAIInputPerToken) + (wedgeOutputTokens * CostOpenAIOutputPerToken);
 
+                    await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", wedgeOpenAiCost, $"Wedge Strategist prompt: {wedgeInputTokens} input, {wedgeOutputTokens} output tokens", wedgeInputTokens + wedgeOutputTokens);
                     await _storageKnowledgeService.SaveWedgePlanAsync(dateKey, wedgePlan);
                 }
                 catch (Exception ex)
@@ -601,6 +610,7 @@ namespace DrillSergeantFunctions
             }
             else
             {
+                wedgeWasCached = true;
                 _logger.LogInformation("Retrieved existing wedge plan from blob storage for date {DateKey}.", dateKey);
             }
 
@@ -621,15 +631,27 @@ namespace DrillSergeantFunctions
             int briefingInputTokens = agentResult.InputTokens;
             int briefingOutputTokens = agentResult.OutputTokens;
             double briefingOpenAiCost = (briefingInputTokens * CostOpenAIInputPerToken) + (briefingOutputTokens * CostOpenAIOutputPerToken);
-            double totalBriefingCost = (2 * CostQueueOp) + briefingOpenAiCost;
+            double totalBriefingCost = (2 * CostQueueOp) + wedgeOpenAiCost + briefingOpenAiCost;
 
             await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", briefingOpenAiCost, $"Morning Briefing prompt: {briefingInputTokens} input, {briefingOutputTokens} output tokens", briefingInputTokens + briefingOutputTokens);
 
-            string receipt = $"\n\n💸 **Transaction Cost**: ${totalBriefingCost:F8}\n" +
-                             $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
-                             $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
-                             $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
-                             $"• OpenAI LLM Completion: ${briefingOpenAiCost:F8} (Input: {briefingInputTokens}, Output: {briefingOutputTokens})";
+            int briefingCharCount = vocalScript?.Length ?? 0;
+            int wedgeCharCount = wedgePlan?.Length ?? 0;
+
+            string scoutLine = "• 📡 Agent 2 (RSS Scout): $0.00000000 (Live RSS Feed Parser)";
+
+            string wedgeLine = wedgeWasCached
+                ? "• 🎯 Agent 3 (Wedge Strategy LLM): $0.00000000 (Cached from Blob Storage)"
+                : $"• 🎯 Agent 3 (Wedge Strategy LLM): ${wedgeOpenAiCost:F8} (Input: {wedgeInputTokens} tkn, Output: {wedgeOutputTokens} tkn ~{wedgeCharCount} chars)";
+
+            string briefingLine = $"• 📢 Agent 1 (Drill Sergeant LLM): ${briefingOpenAiCost:F8} (Input: {briefingInputTokens} tkn, Output: {briefingOutputTokens} tkn ~{briefingCharCount} chars)";
+
+            string receipt = $"\n\n💸 **Transaction Cost Breakdown**: ${totalBriefingCost:F8}\n" +
+                             $"• ⚡ Telegram Webhook Compute: $0.00000000 (F1 tier)\n" +
+                             $"• 📦 Queue Enqueue/Dequeue: ${(2 * CostQueueOp):F8}\n" +
+                             $"{scoutLine}\n" +
+                             $"{wedgeLine}\n" +
+                             $"{briefingLine}";
 
             // Clean inline speech tags like [barking order] for text display
             string cleanVocalText = CleanScriptForDisplayText(vocalScript);
