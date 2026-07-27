@@ -194,27 +194,30 @@ namespace DrillSergeantFunctions
                 return;
             }
 
-            if (mainCmd == "hello" || mainCmd == "hi" || mainCmd == "/status" || mainCmd == "/hello" || mainCmd == "status")
+            if (mainCmd == "/start" || mainCmd == "start" || mainCmd == "/help" || mainCmd == "help" ||
+                mainCmd == "hello" || mainCmd == "hi" || mainCmd == "/status" || mainCmd == "/hello" || mainCmd == "status")
             {
-                _logger.LogInformation("Status check request received: '{Msg}' from Chat ID: {ChatId}", userMessage, chatId);
+                _logger.LogInformation("Greeting/status check request received: '{Msg}' from Chat ID: {ChatId}", userMessage, chatId);
 
-                // Log status command transactions
-                await _billingService.LogTransactionAsync("Process Status Command", "Telegram Webhook Compute", 0.0, "Processed status command", 1);
-                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued status request", 1);
+                await _billingService.LogTransactionAsync("Process Start Command", "Telegram Webhook Compute", 0.0, "Processed start command", 1);
+                await _billingService.LogTransactionAsync("Queue Message Read", "Azure Queue Storage", CostQueueOp, "Dequeued start request", 1);
 
-                string statusText = $"Hello, I am currently working.\n" +
-                                    $"Active LLM Deployment: {_azureOpenAIDeployment}\n" +
-                                    $"MCP Server URL: {_mcpUrl}\n" +
-                                    $"Preferred TTS Engine: {preferredProvider}\n" +
-                                    $"Your Telegram Chat ID: {chatId}\n" +
-                                    $"Status: ONLINE";
+                string landingText = $"🛡️ **[DRILL SERGEANT ACTIVITY TRACKER]**\n\n" +
+                                     $"Welcome recruit! Systems are **ONLINE** and running 100% serverless on Azure Cloud.\n\n" +
+                                     $"🎯 **COMMAND MISSION DIRECTORY:**\n" +
+                                     $"• 🌅 **`/morning`** — Run or retrieve today's autonomous 3-agent morning briefing & voice note.\n" +
+                                     $"• 🎯 **`/wedge`** — Formulate a 3-part CTO technical strategy against live market intel.\n" +
+                                     $"• 📡 **`/scout`** — Scrape and summarize the latest tech job board postings.\n" +
+                                     $"• 💳 **`/costs`** — Access interactive financial ledger & cost sub-menus.\n" +
+                                     $"• 🔊 **`/speak`** — Synthesize and play the last vocal script as a native voice note.\n\n" +
+                                     $"*Tap any command button below to begin execution!*";
 
                 receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
                                  $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}";
 
-                await _telegramService.SendTextMessageAsync(chatId, statusText + receipt);
+                await _telegramService.SendTextMessageAsync(chatId, landingText + receipt);
                 return;
             }
 
@@ -615,8 +618,24 @@ namespace DrillSergeantFunctions
 
             await _storageKnowledgeService.SaveLastScriptAsync(chatId, vocalScript);
 
-            // Send complete Markdown report ONCE
-            string header = $"🌅 **[DAILY MORNING BRIEFING - {dateKey}]**\n\n🎯 **TODAY'S TACTICAL STRATEGY:**\n{wedgePlan}\n\n📢 **DRILL SERGEANT BRIEFING:**\n{vocalScript}";
+            int briefingInputTokens = agentResult.InputTokens;
+            int briefingOutputTokens = agentResult.OutputTokens;
+            double briefingOpenAiCost = (briefingInputTokens * CostOpenAIInputPerToken) + (briefingOutputTokens * CostOpenAIOutputPerToken);
+            double totalBriefingCost = (2 * CostQueueOp) + briefingOpenAiCost;
+
+            await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", briefingOpenAiCost, $"Morning Briefing prompt: {briefingInputTokens} input, {briefingOutputTokens} output tokens", briefingInputTokens + briefingOutputTokens);
+
+            string receipt = $"\n\n💸 **Transaction Cost**: ${totalBriefingCost:F8}\n" +
+                             $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                             $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
+                             $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
+                             $"• OpenAI LLM Completion: ${briefingOpenAiCost:F8} (Input: {briefingInputTokens}, Output: {briefingOutputTokens})";
+
+            // Clean inline speech tags like [barking order] for text display
+            string cleanVocalText = CleanScriptForDisplayText(vocalScript);
+
+            // Send complete Markdown report ONCE with transaction receipt
+            string header = $"🌅 **[DAILY MORNING BRIEFING - {dateKey}]**\n\n🎯 **TODAY'S TACTICAL STRATEGY:**\n{wedgePlan}\n\n📢 **DRILL SERGEANT BRIEFING:**\n{cleanVocalText}" + receipt;
             await _telegramService.SendTextMessageAsync(chatId, header);
 
             // Synthesize and send native voice note (pass includeTextTranscript: false to avoid duplicating text transcript)
@@ -630,6 +649,13 @@ namespace DrillSergeantFunctions
             {
                 _logger.LogError(ex, "Failed to deliver voice note for morning briefing.");
             }
+        }
+
+        private string CleanScriptForDisplayText(string script)
+        {
+            if (string.IsNullOrEmpty(script)) return "";
+            string cleaned = System.Text.RegularExpressions.Regex.Replace(script, @"\[(.*?)\]", "").Trim();
+            return System.Text.RegularExpressions.Regex.Replace(cleaned, @"\s+", " ");
         }
     }
 }
