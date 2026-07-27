@@ -15,7 +15,7 @@ sequenceDiagram
     participant Webhook as Azure Function (HTTP Trigger: TelegramWebhook)
     participant Queue as Azure Storage Queue (telegram-messages)
     participant Worker as Azure Function (Queue Trigger: AgentWorkerFunction)
-    participant MCP as MCP Server (ngrok/local)
+    participant MCP as MCP Server (app-drillsergeant-tts-7626)
     participant Azure as Azure OpenAI / TTS
     
     User->>Webhook: Sends text message (Telegram)
@@ -51,13 +51,15 @@ These are the primary components of your running service.
 | Resource Name | Type | Billing Pricing Tier (SKU) | Cost Dynamics / Impact |
 | :--- | :--- | :--- | :--- |
 | **`plan-drillsergeant`** | App Service Plan | `B1` (Basic Plan) / `F1` (Free Fallback) | **~$0.018 / hour** (~$13.00/month). Currently scaled to B1 with `AlwaysOn` enabled for live demo recordings and high-frequency webhook testing. Can be scaled back down to `F1` (€0.00/month) once active interactive testing completes. |
-| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (runs on B1/F1 Plan) | Core .NET 10 Isolated Worker orchestrator. Runs inside Linux container. |
+| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (runs on B1/F1 Plan) | Core .NET 10 Isolated Worker orchestrator. Runs inside Linux container. `WEBSITE_RUN_FROM_PACKAGE=1` ensures the zip package is mounted read-only, preventing `wwwroot` DLL file locks during deployment. Runtime pinned to `DOTNET-ISOLATED\|10`. |
 | **`app-drillsergeant-tts-7626`** | Web App (TTS Server) | Dedicated (runs on B1/F1 Plan) | Cloud MCP Text-to-Speech Server API. |
 | **`crdrillsergeant7626`** | Container Registry | `Basic` SKU | **~€0.16 / day** (~€5.00/month). **This is why you were charged.** The Basic Container Registry has a daily fee regardless of whether it is active or stopped. |
 | **`drill-sergeant-resource`** | Azure AI Services (OpenAI) | `S0` (Standard) | **Consumption-based**. You only pay for what you use (per token sent/received). If stopped or inactive, it costs **€0.00**. |
 | **`drill-sergeant-speech`** | Cognitive Speech | `F0` (Free) | **€0.00**. Limited free speech synthesis tier. |
 | **`stdrillsergeant7626`** | Storage Account | Standard LRS | **Consumption-based**. Extremely cheap (few cents per GB/month for queue and blob storage). |
 | **`kv-drillsergeant-7626`** | Key Vault | Standard | **Consumption-based**. Very small transactional charge (fraction of a cent). |
+| **`appi-drillsergeant-7626`** | Application Insights | Workspace-Based | **Consumption-based**. Now linked to `law-drillsergeant-7626` (user-owned workspace in `drill-sergeant-rg`). |
+| **`law-drillsergeant-7626`** | Log Analytics Workspace | Pay-per-GB | Free tier: 5 GB/month ingestion. Receives app traces + infrastructure diagnostic logs (Key Vault AuditEvent, StorageBlobLogs, StorageQueueLogs). Created to bypass Azure managed resource group deny lock on the default managed workspace. |
 
 ### 2. Leftover Services (Suffix: `7936`)
 These are old resources left over from a previous setup attempt and are safe to delete or keep stopped.
@@ -119,30 +121,36 @@ Open a PowerShell prompt at the root of the project:
 
 ---
 
+## 🔧 Infrastructure Diagnostic Settings
+
+Three Azure Diagnostic Settings have been created to route infrastructure logs into `law-drillsergeant-7626`:
+
+| Diagnostic Setting | Source Resource | Table in LAW | Created By |
+|:---|:---|:---|:---|
+| `kv-to-law-audit` | `kv-drillsergeant-7626` | `AzureDiagnostics` | `enable_infra_diagnostics.sh` |
+| `st-blob-to-law` | `stdrillsergeant7626/blobServices/default` | `StorageBlobLogs` | `enable_infra_diagnostics.sh` |
+| `st-queue-to-law` | `stdrillsergeant7626/queueServices/default` | `StorageQueueLogs` | `enable_infra_diagnostics.sh` |
+
+Re-run `bash enable_infra_diagnostics.sh` if the workspace is recreated — it is idempotent and safe.
+
+---
+
 ## 🔍 Telegram Status Check & Startup Notification
 
 We have added two key features for observability and testing without wasting LLM or TTS credits:
 
 ### 1. Startup Notification (Proactive)
-When the Azure Function App boots up (starts or restarts), it will check if a `TELEGRAM_CHAT_ID` setting is present in its App Settings. If configured, it will immediately send a greeting message:
+When the Azure Function App boots up (starts or restarts), it will check if a `TELEGRAM_CHAT_ID` setting is present in its App Settings. If configured, it will immediately send a greeting message with a billing receipt:
 > **"Hello! Drill Sergeant service setup is complete. The system is online."**
+> `💸 Transaction Cost: $0.00000000`
+> `• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)`
 
 ### 2. Status Check Command (Reactive)
 If you send any of the following text messages to the Telegram bot:
-* `hello`
-* `hi`
-* `/status`
-* `/hello`
+* `/start`, `/help`
+* `hello`, `hi`
+* `/status`, `/hello`
 
-The service will **bypass OpenAI LLM and TTS audio generation**, responding immediately with the following text:
+The service will **bypass OpenAI LLM and TTS audio generation**, responding immediately with a status summary and cost receipt reflecting `B1 Basic tier allocated`.
 
-```text
-Hello, I am currently working.
-Active LLM Deployment: gpt-4.1-nano
-MCP Server URL: https://app-drillsergeant-tts-7626.azurewebsites.net/mcp/execute
-Preferred TTS Engine: azure
-Your Telegram Chat ID: <user_chat_id>
-Status: ONLINE
-```
-*You can copy this `<user_chat_id>` value and use it to set the `TELEGRAM_CHAT_ID` app setting in Azure.*
-
+*You can copy the `Your Telegram Chat ID` value and use it to set the `TELEGRAM_CHAT_ID` app setting in Azure.*
