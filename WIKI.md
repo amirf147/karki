@@ -62,17 +62,21 @@ The production host runs in **Azure Sweden Central** inside resource group `dril
 ```mermaid
 graph TD
     User["Telegram Mobile App"] -->|"1. HTTP Webhook POST /telegram/webhook"| Webhook["func-drillsergeant-7626<br/>(TelegramWebhookFunction)"]
+    Timer["MorningBriefingTimerFunction<br/>(0 15 2 * * * UTC / 05:15 EET)"] -->|"Direct call (bypasses queue)"| Orchestrator
     Webhook -->|"2. Enqueue Base64 JSON"| Queue["Azure Storage Queue<br/>(telegram-messages)"]
+    Webhook -->|"LogTransactionAsync()"| BillingSvc["BillingService"]
     Queue -->|"3. QueueTrigger Wakeup"| Worker["AgentWorkerFunction"]
     Worker -->|"4. ProcessUserRequestAsync()"| Orchestrator["AgentOrchestrator"]
+    Orchestrator -->|"LogTransactionAsync()"| BillingSvc
+    BillingSvc -->|"Append LedgerTransaction"| BlobStorage
     
-    Orchestrator -->|"Fetch Profile & Save State"| BlobStorage["stdrillsergeant7626<br/>(Azure Blob Storage)"]
-    Orchestrator -->|"DefaultAzureCredential"| KeyVault["kv-drillsergeant-7626<br/>(Azure Key Vault)"]
+    Orchestrator -->|"Fetch Profile, Intel, Plans, Scripts"| BlobStorage["stdrillsergeant7626<br/>(Azure Blob Storage)<br/>• user-state/<br/>• candidate-profile/<br/>• market-intel/<br/>• wedge-plans/<br/>• audio-briefs/<br/>• billing-ledger/"]
+    Orchestrator -->|"DefaultAzureCredential (OpenAI scope)"| AzureEntra["Azure Entra ID (Azure AD)"]
     Orchestrator -->|"CompleteChatAsync()"| AzureOpenAI["drill-sergeant-resource<br/>(Azure OpenAI: gpt-4.1-nano)"]
     
     Orchestrator -->|"5. POST /mcp/execute (X-API-Key)"| CloudMCP["app-drillsergeant-tts-7626<br/>(Cloud MCP Server)"]
     CloudMCP -->|"Sadachbia Voice"| GeminiTTS["Google Gemini API"]
-    CloudMCP -->|"AvaMultilingual"| AzureTTS["Azure Cognitive Speech"]
+    CloudMCP -->|"AvaMultilingual (Fallback)"| AzureTTS["Azure Cognitive Speech"]
     CloudMCP -->|"Save Audio Blob"| BlobStorage
     
     Orchestrator -->|"6. Generate SAS Token"| BlobStorage
@@ -82,9 +86,13 @@ graph TD
     subgraph "Observability & Local Dashboard Layer"
         Orchestrator -->|"Telemetry Traces"| AppInsights["appi-drillsergeant-7626<br/>(Application Insights)"]
         CloudMCP -->|"Telemetry Traces"| AppInsights
-        Dashboard["Local Dashboard<br/>(localhost:5000)"] -->|"Az CLI / KQL Queries"| AppInsights
+        AppInsights -->|"Backed by"| LAW["law-drillsergeant-7626<br/>(Log Analytics Workspace)"]
+        KVDiag["kv-to-law-audit"] -->|"AzureDiagnostics"| LAW
+        BlobDiag["st-blob-to-law"] -->|"StorageBlobLogs"| LAW
+        QueueDiag["st-queue-to-law"] -->|"StorageQueueLogs"| LAW
+        Dashboard["Local Dashboard<br/>(dashboard_server.py)"] -->|"union isfuzzy=true KQL"| AppInsights
         Dashboard -->|"Read ledger.json"| BlobStorage
-        Dashboard -->|"Verify RBAC"| AzureRBAC["Azure RBAC (Monitoring Reader)"]
+        Dashboard -->|"az appservice plan show / storage queue show"| AzureRBAC["Azure Resource Manager"]
     end
 ```
 
@@ -93,12 +101,13 @@ graph TD
 | Resource Name | Azure Type | SKU / Tier | Function & Role | Cost Dynamics |
 | :--- | :--- | :--- | :--- | :--- |
 | **`plan-drillsergeant`** | App Service Plan | `B1` (Basic) / `F1` (Free) | Hosts Function App & Web App on Linux containers (B1 during dev/demos with AlwaysOn, F1 for daily cron). | **~$0.018 / hr** (~$13.00/mo) |
-| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (B1/F1) | Core .NET 10 serverless host (`dotnet-isolated`). | **App Service Plan** |
+| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (B1/F1) | Core .NET 10 serverless host (`dotnet-isolated`). Deployed via `WEBSITE_RUN_FROM_PACKAGE=1`. Runtime pinned to `DOTNET-ISOLATED\|10`. | **App Service Plan** |
 | **`app-drillsergeant-tts-7626`** | Azure Web App | Dedicated (B1/F1) | Cloud MCP Text-to-Speech Server API. | **App Service Plan** |
-| **`stdrillsergeant7626`** | Storage Account | Standard LRS | Manages `telegram-messages` Queue & Blob containers (`user-state`, `candidate-profile`, `audio-briefs`, `billing-ledger`). | **Consumption-based** (~$0.01/mo) |
-| **`kv-drillsergeant-7626`** | Key Vault | Standard | Cryptographic secret storage accessed via Managed Identity. | **Micro-transactional** |
+| **`stdrillsergeant7626`** | Storage Account | Standard LRS | Manages `telegram-messages` Queue & 6 Blob containers (`user-state`, `candidate-profile`, `market-intel`, `wedge-plans`, `audio-briefs`, `billing-ledger`). | **Consumption-based** (~$0.01/mo) |
+| **`kv-drillsergeant-7626`** | Key Vault | Standard | Cryptographic secret storage accessed via App Settings Key Vault references. | **Micro-transactional** |
 | **`drill-sergeant-resource`** | Azure AI Services | `S0` (Standard) | Azure OpenAI hosting deployment `gpt-4.1-nano`. | **$0.00000015 / in token, $0.00000060 / out token** |
 | **`drill-sergeant-speech`** | Speech Services | `F0` (Free) | Azure Cognitive Services Speech synthesis (500k chars/mo). | **€0.00 / month** |
+| **`law-drillsergeant-7626`** | Log Analytics Workspace | Pay-per-GB | Receives app traces + infra diagnostic logs (Key Vault AuditEvents, StorageBlobLogs, StorageQueueLogs). | **Free Tier (5 GB/mo)** |
 
 ---
 
@@ -134,9 +143,9 @@ Additionally, under the Azure F1 Free Tier, when the system has been idle, an in
 #### Command Token Extraction
 To ensure compatibility with Telegram group bots (where commands often arrive as `/wedge@DrillSergeantBot`), the router uses robust token parsing:
 ```csharp
-string msgLower = userMessage?.Trim().ToLower() ?? "";
-string firstToken = msgLower.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
-string mainCmd = firstToken.Split('@')[0]; // Strips @BotName suffix
+string[] tokens = userMessage?.Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>();
+string commandToken = tokens.FirstOrDefault(t => t.StartsWith("/")) ?? tokens.FirstOrDefault() ?? "";
+string mainCmd = commandToken.Split('@')[0].ToLower(); // Strips @BotName suffix
 ```
 
 #### Router Command Matrix
@@ -144,10 +153,12 @@ string mainCmd = firstToken.Split('@')[0]; // Strips @BotName suffix
 | Command Input | Target Service / Handler | Execution Details | Output Delivered |
 | :--- | :--- | :--- | :--- |
 | `/scout` or `scout` | `RssScoutService` (Agent 2) | Scrapes 3 RSS items -> OpenAI summarizes into 2 sentences -> Logs token costs. | Markdown summary + raw RSS job listings + cost receipt. |
-| `/plan`, `/wedge`, `wedge` | `TacticalWedgeService` (Agent 3) + `StorageKnowledgeService` | Scrapes RSS intel -> Reads `candidate-profile/{chatId}-resume.md` -> Prompts OpenAI using `wedge_prompt.md`. | 4-Section Surgical MVP Strategy + Target Profile + cost receipt. |
-| `/speak`, `/audio`, `/generate` | `StorageKnowledgeService` + Cloud MCP TTS Server | Fetches last transcript from `user-state/{chatId}-last-script.txt` -> Calls MCP server -> Signs blob SAS -> Transcodes `.wav` to `.ogg` via `ffmpeg`. | Native Telegram Voice Note (`sendVoice`) + pipeline logs. |
-| `/costs`, `/billing` | `BillingService` | Intercepts request -> Bypasses LLM/TTS -> Reads `billing-ledger/ledger.json` summary. | Real-time 24-hour and total cost breakdown. |
-| `/status`, `hello`, `/hello` | Direct Health Response | Bypasses LLM/TTS -> Checks active deployment configurations. | System deployment metadata & chat ID. |
+| `/plan`, `/wedge`, `wedge` | `TacticalWedgeService` (Agent 3) + `StorageKnowledgeService` | Scrapes RSS intel -> Reads `candidate-profile/{chatId}-resume.md` -> Prompts OpenAI using `wedge_prompt.md`. | 3-Part Surgical MVP Strategy + Target Profile + cost receipt. |
+| `/morning`, `/briefing`, `/daily` | `AgentOrchestrator.ExecuteMorningBriefingAsync` | Checks `wedge-plans/` blob cache. If missed: runs Scout -> Wedge -> Drill -> TTS -> Voice note delivery. | Morning audio brief + text summary + cost receipt. |
+| `/speak`, `/audio`, `/generate`, `/play` | `StorageKnowledgeService` + Cloud MCP TTS Server | Fetches last transcript from `user-state/{chatId}-last-script.txt` -> Calls MCP server (Gemini → Azure fallback) -> Signs blob SAS -> Transcodes `.wav` to `.ogg` via `ffmpeg`. | Native Telegram Voice Note (`sendVoice`) + pipeline logs. |
+| `/costs`, `/billing`, `/cost` | `BillingService` | Intercepts request -> Bypasses LLM/TTS -> Reads `billing-ledger/ledger.json` summary. | Real-time 24-hour and total cost breakdown. |
+| `/costs_24h`, `/costs_30d`, `/costs_lifetime` | `BillingService` | Intercepts request -> Returns specific window cost breakdown. | Granular period cost breakdown. |
+| `/start`, `/help`, `/status`, `hello`, `hi` | Direct Health Response | Bypasses LLM/TTS -> Checks active deployment configurations. | System deployment metadata, active models & chat ID. |
 | *General Text* | Agent 1 (Drill Sergeant) | Prompts OpenAI using `drill_prompt.md` -> Saves transcript to `user-state/{chatId}-last-script.txt` via `StorageKnowledgeService`. | Motivational script text + cost receipt + prompt to reply `/speak`. |
 
 ---
@@ -201,6 +212,11 @@ public interface IStorageKnowledgeService
     Task SaveLastScriptAsync(long chatId, string script);
     Task<string?> GetLastScriptAsync(long chatId);
     Task<string> GetCandidateProfileAsync(long chatId);
+    Task SaveMarketIntelAsync(string dateKey, string intel);
+    Task<string?> GetMarketIntelAsync(string dateKey);
+    Task SaveWedgePlanAsync(string dateKey, string plan);
+    Task<string?> GetWedgePlanAsync(string dateKey);
+    Task CleanupOldBlobsAsync(int retentionDays = 30);
 }
 ```
 
@@ -211,11 +227,12 @@ graph TD
     subgraph "stdrillsergeant7626 (Azure Storage Account)"
         UserState["user-state Container<br/>• {chatId}-last-script.txt"]
         CandidateProfile["candidate-profile Container<br/>• {chatId}-resume.md"]
+        MarketIntel["market-intel Container<br/>• {dateKey}.json"]
+        WedgePlans["wedge-plans Container<br/>• {dateKey}.json"]
         AudioBriefs["audio-briefs Container<br/>• {guid}.wav"]
         BillingLedger["billing-ledger Container<br/>• ledger.json"]
     end
 ```
-
 - **`user-state`**: Stores `{chatId}-last-script.txt`. When Agent 1 generates a script, it is written here asynchronously. When `/speak` is called, it is fetched from here.
 - **`candidate-profile`**: Stores `{chatId}-resume.md`. Agent 3 fetches this file to inject candidate experience into the Wedge strategy. If missing, it safely falls back to `MockCandidateProfile`.
 - **`audio-briefs`**: Holds raw `.wav` files generated by the MCP TTS server.
@@ -283,7 +300,7 @@ Event-driven loggers only trigger when a user sends a message. Because **Azure C
 | **Azure Key Vault Ops** | `kv-drillsergeant-7626` | $0.0000003 per operation | Transactional |
 | **Azure Speech Synthesis** | Azure Cognitive Speech (`F0`) | $0.000016 per character (tracked against 500k free/mo) | Transactional |
 | **Gemini TTS Synthesis** | Google Gemini API | $0.00000000 (Free Developer Tier) | Free Tier |
-| **Telegram Compute** | Function App (`F1`) | $0.00000000 (Included in 1M free executions) | Free Tier |
+| **Telegram Compute** | Function App (`B1`) | $0.00000000 (Included in App Service Plan allocation — receipts show `B1 Basic tier allocated`) | B1 Basic Tier |
 
 Sending `/costs` directly invokes `_billingService.GetCostSummaryAsync()`, reading `billing-ledger/ledger.json` and combining fixed infrastructure baseline fees with transactional micro-costs to return real-time 24-hour and total cumulative statistics to Telegram.
 
@@ -323,10 +340,12 @@ sequenceDiagram
     Storage->>Storage: Read candidate-profile/{chatId}-resume.md
     Storage-->>Orchestrator: Return Candidate Profile Text
     
+    Note over Orchestrator: Fallback: if missing, use MockCandidateProfile
+
     Orchestrator->>Wedge: GenerateStrategyAsync(rawIntel, candidateProfile)
     Note over Wedge: Loads prompts/wedge_prompt.md
     Wedge->>AzureOpenAI: CompleteChatAsync(wedge_prompt + profile + intel)
-    AzureOpenAI-->>Wedge: Return 4-Section Surgical MVP Plan
+    AzureOpenAI-->>Wedge: Return 3-Part Surgical MVP Plan
     Wedge-->>Orchestrator: Return (StrategyText, InputTokens, OutputTokens)
     
     Orchestrator->>Telegram: SendTextMessageAsync(chatId, StrategyText + CostReceipt)
@@ -339,24 +358,42 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle: Awaiting Telegram Webhook
+    [*] --> Idle: Awaiting Telegram Webhook or Timer
     
     Idle --> GeneratingScript: User sends general text message
     GeneratingScript --> SavingToBlob: Agent 1 completes prompt
     SavingToBlob --> Idle: Saved to user-state/{chatId}-last-script.txt
     
+    Idle --> MorningBriefing: /morning command OR TimerTrigger (0 15 2 * * *)
+    MorningBriefing --> CheckBlobCache: ExecuteMorningBriefingAsync()
+    CheckBlobCache --> ReturnCachedBrief: wedge-plans/YYYY-MM-DD.json exists
+    CheckBlobCache --> WaitInProgress: IN_PROGRESS sentinel found (poll 5s)
+    CheckBlobCache --> RunFullPipeline: No cache found
+    WaitInProgress --> CheckBlobCache: Retry after 5s
+    RunFullPipeline --> SavingToBlob: Scout -> Wedge -> Drill pipeline complete
+    ReturnCachedBrief --> FetchingScript: Load cached script
+
     Idle --> ColdStartWipe: Serverless idle timeout (Worker suspended)
     ColdStartWipe --> Idle: Static memory cleared, Blob state safe
     
-    Idle --> FetchingScript: User sends /speak command
+    Idle --> FetchingScript: User sends /speak or /play command
     FetchingScript --> ScriptFound: Blob user-state/{chatId}-last-script.txt exists
-    FetchingScript --> ScriptNotFound: Blob missing
+    FetchingScript --> ScriptNotFound: Blob missing or GetLastScriptAsync returns null
     
     ScriptNotFound --> Idle: Return "No script found in memory"
-    ScriptFound --> SynthesizingAudio: Call MCP TTS Server (gemini / azure)
-    SynthesizingAudio --> UploadingAudio: Upload .wav to audio-briefs container
-    UploadingAudio --> TranscodingFFmpeg: Download & ffmpeg transcode (.wav -> .ogg OPUS)
+    ScriptFound --> SynthesizingAudio: Call MCP TTS Server
+    SynthesizingAudio --> SynthesizingAudio_Fallback: Gemini returns 429/RESOURCE_EXHAUSTED/error
+    SynthesizingAudio_Fallback --> SynthesizingAudio_AzureTTS: Retry with Azure Cognitive Speech
+    SynthesizingAudio_AzureTTS --> TtsErrorSentinel: Both providers fail
+    TtsErrorSentinel --> Idle: Return dummy_error_path.wav sentinel
+    SynthesizingAudio --> SigningSasToken: MCP uploads .wav, orchestrator signs SAS URL
+    SynthesizingAudio_AzureTTS --> SigningSasToken: Azure TTS success
+    SigningSasToken --> TranscodingFFmpeg: Download & ffmpeg (.wav -> .ogg OPUS) in TelegramService
+    TranscodingFFmpeg --> TranscodeError: ffmpeg subprocess fails
+    TranscodeError --> Dispatched: Fall back to original .wav file
     TranscodingFFmpeg --> Dispatched: sendVoice to Telegram
+    Dispatched --> SendTextFallback: sendVoice fails, Markdown parse error
+    SendTextFallback --> Idle: Retry as plain text via sendMessage
     Dispatched --> Idle: Ready for next trigger
 ```
 
@@ -473,7 +510,9 @@ To inspect or control cloud computing resources and manage student account budge
 - ✅ **Persistence**: `StorageKnowledgeService` reads/writes state to `user-state`, `candidate-profile`, `market-intel`, and `wedge-plans` blob containers, eliminating serverless cold-start data wipes.
 - ✅ **Voice Pipeline**: MCP TTS Server synthesizes audio -> Private SAS tokens secure access -> Docker container `ffmpeg` transcodes `.wav` to native Telegram `.ogg` OPUS notes.
 - ✅ **Economics**: `BillingService` tracks real-time micro-costs and fixed ACR baseline fees to `billing-ledger/ledger.json`, accessible anytime via `/costs`.
-- ✅ **Autonomous Morning Briefing**: `MorningBriefingTimerFunction` (`[TimerTrigger("0 0 6 * * *")]`) automatically executes the Scout -> Wedge -> Drill Sergeant Briefing pipeline every morning, delivering text + native voice notes to Telegram. On-demand `/morning` command available anytime.
+- ✅ **Autonomous Morning Briefing**: `MorningBriefingTimerFunction` (`[TimerTrigger("0 15 2 * * *")]`) automatically executes the Scout -> Wedge -> Drill Sergeant Briefing pipeline every morning at 02:15 UTC (05:15 EET), delivering text + native voice notes to Telegram. On-demand `/morning` command available anytime.
+- ✅ **Full-Stack Observability Dashboard (v2)**: User-owned Log Analytics Workspace (`law-drillsergeant-7626`) provisioned in `drill-sergeant-rg`. App Insights relinked to `law-drillsergeant-7626`. Infrastructure Diagnostic Settings created for Key Vault (`AzureDiagnostics`), Storage Blobs (`StorageBlobLogs`), Storage Queue (`StorageQueueLogs`). Dashboard upgraded with ASP & Queue health cards, multi-alias log filtering, infra log type badges, and `union isfuzzy=true` KQL query unifying all log sources.
+- ✅ **.NET 10 Runtime Alignment**: Azure Function App runtime pinned to `DOTNET-ISOLATED|10`. `WEBSITE_RUN_FROM_PACKAGE=1` added to prevent `wwwroot` DLL file locks during zip deployments. `provision-azure.ps1` updated to provision new instances with `.NET 10` and `WEBSITE_RUN_FROM_PACKAGE=1` by default.
 
 ### 🌟 Future Nice-To-Have Features Roadmap
 1. **Telegram Voice Input (Speech-to-Text / Whisper Integration)**:
