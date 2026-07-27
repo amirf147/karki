@@ -33,7 +33,7 @@ Write-Host "Creating App Service Plan (B1 Linux)..."
 az appservice plan create --name $planName --resource-group $resourceGroup --sku B1 --is-linux
 
 Write-Host "Creating Function App..."
-az functionapp create --name $funcAppName --resource-group $resourceGroup --storage-account $storageName --plan $planName --runtime dotnet-isolated --runtime-version 8.0 --functions-version 4 --os-type Linux
+az functionapp create --name $funcAppName --resource-group $resourceGroup --storage-account $storageName --plan $planName --runtime dotnet-isolated --runtime-version 10 --functions-version 4 --os-type Linux
 az functionapp identity assign --name $funcAppName --resource-group $resourceGroup
 
 Write-Host "Creating Web App (TTS Server)..."
@@ -55,6 +55,7 @@ az role assignment create --assignee $webAppPrincipalId --role "Storage Blob Dat
 Write-Host "Configuring App Settings for Function App..."
 az functionapp config appsettings set --name $funcAppName --resource-group $resourceGroup --settings `
     "APPLICATIONINSIGHTS_CONNECTION_STRING=$appInsightsConnStr" `
+    "WEBSITE_RUN_FROM_PACKAGE=1" `
     "MCP_URL=https://$webAppName.azurewebsites.net/mcp/execute" `
     "AZURE_OPENAI_ENDPOINT=https://drill-sergeant-resource.services.ai.azure.com/openai/v1" `
     "AZURE_OPENAI_DEPLOYMENT=gpt-4.1-nano"

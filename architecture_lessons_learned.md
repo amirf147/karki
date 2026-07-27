@@ -201,4 +201,37 @@ The challenges below are presented in the chronological order of their discovery
 * **Strict Git Hygiene:** Excluded all `.pem`, `.key`, and `.pfx` files in `.gitignore` to prevent leaking private signing keys.
 * *(For full deep dive, see [LOCAL_HTTPS_LESSONS_LEARNED.md](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/LOCAL_HTTPS_LESSONS_LEARNED.md))*
 
+---
+
+## 14. Azure .NET 10 Isolated Runtime Alignment & Run-From-Package Locks
+
+**The Context:** The function app targets `.NET 10.0` (`net10.0`). When deploying packages to Azure App Service, container recycling and version mismatches caused silent rollback loops to stale binaries.
+
+**The Challenges:**
+1. **Container Version Mismatch (`linuxFxVersion`):** Azure default configuration for Linux Function Apps defaulted to `DOTNET-ISOLATED|8.0`. Pushing `.NET 10` zip packages into a `.NET 8` container crashed the worker process during startup. Azure automatically rolled back compute to the last working deployment (showing stale `F1 tier` strings).
+2. **CLI String Syntax:** Passing `DOTNET-ISOLATED|10.0` triggered Azure CLI warnings (`Invalid version: 10.0 ... Supported versions: ['10', '9', '8']`).
+3. **Kudu File Locks (`wwwroot`):** Standard zip extraction locked `DrillSergeantFunctions.dll` while the `dotnet` process was active.
+4. **SCM Concurrent Operations:** Triggering a zip deployment immediately after an `az functionapp restart` command caused 409 Conflict locks (`Deployment has been stopped due to SCM container restart`).
+
+**The Solution:**
+* **Explicit Linux FX Version:** Updated the container configuration to `DOTNET-ISOLATED|10` via `az functionapp config set --linux-fx-version "DOTNET-ISOLATED|10"`.
+* **Run-From-Package Enactment:** Set `WEBSITE_RUN_FROM_PACKAGE = 1` in App Settings. This mounts `publish.zip` directly as a read-only filesystem, preventing `wwwroot` file locks entirely.
+* **Separation of Management & Deployment:** Ensured `deploy.ps1` allows SCM container boot completion before initiating zip package transport.
+
+---
+
+## 15. Infrastructure Diagnostic Telemetry & Managed Workspace Deny Locks
+
+**The Context:** Full-stack observability required streaming Key Vault audit events, Storage Blob operations, and Storage Queue messages alongside Function App traces into a unified dashboard.
+
+**The Problem:**
+1. **Unenabled Diagnostic Settings:** Azure resources (Key Vault, Storage Accounts) do not stream diagnostic logs by default.
+2. **Managed Resource Group Deny Locks (`LinkedAuthorizationFailed`):** Attempting to link diagnostic settings to the auto-generated App Insights workspace (`managed-appi-drillsergeant-7626-ws`) failed because the workspace lives in a system-managed resource group (`ai_appi-..._managed`) with an explicit Azure System Deny Assignment.
+
+**The Solution:**
+* **User-Owned Log Analytics Workspace:** Provisioned `law-drillsergeant-7626` directly in the primary resource group (`drill-sergeant-rg`).
+* **App Insights Relinking:** Updated `appi-drillsergeant-7626` to store telemetry in `law-drillsergeant-7626`.
+* **Diagnostic Pipeline Setup:** Configured `kv-to-law-audit` (`AzureDiagnostics`), `st-blob-to-law` (`StorageBlobLogs`), and `st-queue-to-law` (`StorageQueueLogs`) pointing directly to `law-drillsergeant-7626`.
+
+
 
