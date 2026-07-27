@@ -213,6 +213,10 @@
             background: #fee2e2;
             color: var(--accent-red);
         }
+        .status-pill.amber {
+            background: #fef3c7;
+            color: var(--accent-amber);
+        }
 
         .status-indicator {
             width: 10px;
@@ -484,6 +488,26 @@
         let currentFilter = 'ALL';
         let resourceFilter = null;
 
+        // Multi-alias map: card name -> list of resource strings that may appear
+        // in log entries for that resource (cloud_RoleName OR infra-normalised label)
+        const RESOURCE_ALIASES = {
+            'func-drillsergeant-7626':    ['func-drillsergeant-7626', 'drillsergeantfunctions'],
+            'app-drillsergeant-tts-7626': ['app-drillsergeant-tts-7626', 'drillsergeant-tts'],
+            'plan-drillsergeant':         ['plan-drillsergeant', 'Infrastructure'],
+            'stdrillsergeant7626':        ['stdrillsergeant7626', 'stdrillsergeant7626'],
+            'telegram-messages':          ['telegram-messages'],
+            'kv-drillsergeant-7626':      ['kv-drillsergeant-7626'],
+        };
+
+        const TYPE_ICONS = {
+            'Function App':           '⚡',
+            'App Service / TTS':      '🔊',
+            'App Service Plan (B1)':  '🏗',
+            'Storage Account':        '🗄',
+            'Storage Queue':          '📨',
+            'Key Vault':              '🔐',
+        };
+
         async function fetchDashboardData() {
             fetchHealth();
             fetchLogs();
@@ -497,12 +521,14 @@
                 const grid = document.getElementById('resourceGrid');
                 grid.innerHTML = data.map(r => {
                     const isActive = resourceFilter === r.name ? 'active-filter' : '';
+                    const icon = TYPE_ICONS[r.type] || '📦';
+                    const activeStyle = isActive ? 'style="color: var(--bg-card);"' : '';
                     return `
                         <div class="resource-card ${isActive}" onclick="toggleResourceFilter('${r.name}')">
                             <div class="resource-header">
                                 <div>
-                                    <div class="resource-name">${r.name}</div>
-                                    <div class="resource-type" ${isActive ? 'style="color: var(--bg-card);"' : ''}>${r.type}</div>
+                                    <div class="resource-name">${icon} ${r.name}</div>
+                                    <div class="resource-type" ${activeStyle}>${r.type}</div>
                                 </div>
                                 <div class="status-pill ${r.color}">
                                     <div class="status-indicator"></div> ${r.status_text}
@@ -549,37 +575,57 @@
             renderLogs();
         }
 
+        function logMatchesResourceFilter(log) {
+            if (!resourceFilter) return true;
+            const aliases = RESOURCE_ALIASES[resourceFilter];
+            if (!aliases) return log.resource === resourceFilter;
+            const r = (log.resource || '').toLowerCase();
+            return aliases.some(a => r.includes(a.toLowerCase()) || a.toLowerCase().includes(r));
+        }
+
+        // Source badge colour by log itemType
+        const TYPE_BADGE_COLORS = {
+            'azurediag':        '#a78bfa',
+            'storagebloblog':   '#34d399',
+            'storagequeuelog':  '#38bdf8',
+            'azureactivity':    '#fb923c',
+            'exception':        '#f87171',
+            'request':          '#6ee7b7',
+        };
+
         function renderLogs() {
             const container = document.getElementById('terminalBody');
             let filtered = allLogs.filter(l => currentFilter === 'ALL' || l.level === currentFilter);
-            
+
             if (resourceFilter) {
-                filtered = filtered.filter(l => l.resource === resourceFilter);
+                filtered = filtered.filter(logMatchesResourceFilter);
             }
 
             if (filtered.length === 0) {
-                container.innerHTML = `<div class="log-line" style="color: var(--text-muted);">NO LOGS MATCHING FILTER [${currentFilter}]</div>`;
+                container.innerHTML = `<div class="log-line" style="color: var(--text-muted);">NO LOGS MATCHING FILTER [${resourceFilter || currentFilter}]</div>`;
                 return;
             }
 
             container.innerHTML = filtered.map(l => {
-                const timeStr = l.timestamp ? l.timestamp.substring(11, 19) : '--:--:--';
-                const resourceBadge = l.resource ? `<span style="color: #f59e0b; font-weight: 700; margin-right: 0.5rem;">[${escapeHtml(l.resource)}]</span>` : '';
+                const timeStr       = l.timestamp ? l.timestamp.substring(11, 19) : '--:--:--';
+                const resourceBadge = l.resource
+                    ? `<span style="color: #f59e0b; font-weight: 700; margin-right: 0.5rem;">[${escapeHtml(l.resource)}]</span>`
+                    : '';
+                const typeColor = TYPE_BADGE_COLORS[l.type] || '#9ca3af';
+                const typeBadge = l.type && l.type !== 'trace'
+                    ? `<span style="color: ${typeColor}; font-weight: 700; margin-right: 0.4rem; font-size: 0.72rem;">{${l.type.toUpperCase()}}</span>`
+                    : '';
                 return `
                     <div class="log-line">
                         <span class="log-ts">${timeStr}</span>
                         <span class="log-level ${l.level}">${l.level}</span>
-                        <span class="log-msg">${resourceBadge}${escapeHtml(l.message)}</span>
+                        <span class="log-msg">${resourceBadge}${typeBadge}${escapeHtml(l.message)}</span>
                     </div>
                 `;
             }).join('');
 
-            requestAnimationFrame(() => {
-                container.scrollTop = container.scrollHeight;
-            });
-            setTimeout(() => {
-                container.scrollTop = container.scrollHeight;
-            }, 50);
+            requestAnimationFrame(() => { container.scrollTop = container.scrollHeight; });
+            setTimeout(() => { container.scrollTop = container.scrollHeight; }, 50);
         }
 
         async function fetchEconomics() {

@@ -20,10 +20,12 @@ CACHE_LOCK = threading.Lock()
 TELEMETRY_CACHE = {
     "rbac": {"status": "verified", "message": "Monitoring Reader active"},
     "health": [
-        {"name": "func-drillsergeant-7626", "type": "Function App", "color": "gray", "status_text": "Asleep / Scaled Zero (QuotaExceeded)", "raw_state": "QuotaExceeded"},
-        {"name": "app-drillsergeant-tts-7626", "type": "App Service / TTS", "color": "gray", "status_text": "Asleep / Scaled Zero (QuotaExceeded)", "raw_state": "QuotaExceeded"},
-        {"name": "stdrillsergeant7626", "type": "Storage Account", "color": "green", "status_text": "Online / Provisioned", "raw_state": "Succeeded"},
-        {"name": "kv-drillsergeant-7626", "type": "Key Vault", "color": "green", "status_text": "Online / Provisioned", "raw_state": "Succeeded"}
+        {"name": "func-drillsergeant-7626",    "type": "Function App",           "color": "gray",  "status_text": "Asleep / Scaled Zero (QuotaExceeded)", "raw_state": "QuotaExceeded"},
+        {"name": "app-drillsergeant-tts-7626", "type": "App Service / TTS",      "color": "gray",  "status_text": "Asleep / Scaled Zero (QuotaExceeded)", "raw_state": "QuotaExceeded"},
+        {"name": "plan-drillsergeant",         "type": "App Service Plan (B1)",   "color": "green", "status_text": "Online / B1 Basic",                    "raw_state": "Ready"},
+        {"name": "stdrillsergeant7626",        "type": "Storage Account",         "color": "green", "status_text": "Online / Provisioned",                 "raw_state": "Succeeded"},
+        {"name": "telegram-messages",          "type": "Storage Queue",           "color": "green", "status_text": "Online / Queue Decoupling Layer",       "raw_state": "Active"},
+        {"name": "kv-drillsergeant-7626",      "type": "Key Vault",               "color": "green", "status_text": "Online / Provisioned",                 "raw_state": "Succeeded"},
     ],
     "logs": [
         {"timestamp": datetime.now(timezone.utc).isoformat(), "level": "INFO", "type": "system", "message": "Telemetry cache initializing..."}
@@ -34,6 +36,23 @@ TELEMETRY_CACHE = {
         "service_breakdown": {},
         "operation_counts": {}
     }
+}
+
+# ---------------------------------------------------------------------------
+# Resource-to-log identifier mapping
+# Maps the card "name" to identifiers that appear in log resource fields so
+# clicking a card filters the terminal to only that resource's logs.
+# Infrastructure logs (AzureDiagnostics / Storage*Logs) use ResourceId /
+# Category rather than cloud_RoleName, so we normalise them here.
+# ---------------------------------------------------------------------------
+RESOURCE_LOG_ALIASES = {
+    "func-drillsergeant-7626":    ["func-drillsergeant-7626", "drillsergeantfunctions"],
+    "app-drillsergeant-tts-7626": ["app-drillsergeant-tts-7626", "drillsergeant-tts"],
+    "plan-drillsergeant":         ["plan-drillsergeant", "SERVERFARMS"],
+    "stdrillsergeant7626":        ["stdrillsergeant7626", "STORAGEACCOUNTS", "StorageBlobLogs",
+                                   "StorageQueueLogs", "StorageTableLogs", "StorageFileLogs"],
+    "telegram-messages":          ["telegram-messages", "StorageQueueLogs"],
+    "kv-drillsergeant-7626":      ["kv-drillsergeant-7626", "VAULTS", "AuditEvent"],
 }
 
 def run_az_cmd(args):
@@ -76,12 +95,56 @@ def verify_and_ensure_rbac():
     
     return {"status": "verified", "user": user_name, "message": "Monitoring Reader role verified"}
 
+def _check_asp_health():
+    """Check App Service Plan (plan-drillsergeant) provisioning state via az CLI."""
+    raw = run_az_cmd([
+        "appservice", "plan", "show",
+        "--name", "plan-drillsergeant",
+        "--resource-group", RESOURCE_GROUP,
+        "-o", "json"
+    ])
+    if not raw:
+        return "gray", "Unknown / CLI Error", "Unknown"
+    try:
+        data = json.loads(raw)
+        state = data.get("properties", {}).get("provisioningState") or data.get("status", "Unknown")
+        sku_name = data.get("sku", {}).get("name", "B1")
+        if state == "Succeeded":
+            return "green", f"Online / {sku_name} Basic Plan", state
+        else:
+            return "amber", f"State: {state}", state
+    except Exception:
+        return "gray", "Parse Error", "Unknown"
+
+def _check_queue_health():
+    """Check Storage Queue message count for the telegram-messages queue."""
+    raw = run_az_cmd([
+        "storage", "queue", "show",
+        "--name", "telegram-messages",
+        "--account-name", STORAGE_ACCOUNT,
+        "--auth-mode", "key",
+        "-o", "json"
+    ])
+    if not raw:
+        return "green", "Online / Queue Decoupling Layer", "Active"
+    try:
+        data = json.loads(raw)
+        approx_count = data.get("approximateMessageCount", 0) or 0
+        if approx_count == 0:
+            return "green", f"Online / {approx_count} msgs pending", "Active"
+        else:
+            return "amber", f"Active / {approx_count} msgs queued", "Busy"
+    except Exception:
+        return "green", "Online / Queue Decoupling Layer", "Active"
+
 def fetch_resource_health():
     resources = [
-        {"name": "func-drillsergeant-7626", "type": "Function App"},
+        {"name": "func-drillsergeant-7626",    "type": "Function App"},
         {"name": "app-drillsergeant-tts-7626", "type": "App Service / TTS"},
-        {"name": "stdrillsergeant7626", "type": "Storage Account"},
-        {"name": "kv-drillsergeant-7626", "type": "Key Vault"}
+        {"name": "plan-drillsergeant",         "type": "App Service Plan (B1)"},
+        {"name": "stdrillsergeant7626",        "type": "Storage Account"},
+        {"name": "telegram-messages",          "type": "Storage Queue"},
+        {"name": "kv-drillsergeant-7626",      "type": "Key Vault"},
     ]
     
     kql_exceptions = "exceptions | where timestamp > ago(1m) | summarize count()"
@@ -104,7 +167,11 @@ def fetch_resource_health():
         status_text = "Online / Idle"
         raw_state = "Succeeded"
 
-        if "func-drillsergeant" in name or "app-drillsergeant" in name:
+        if name == "plan-drillsergeant":
+            status_color, status_text, raw_state = _check_asp_health()
+        elif name == "telegram-messages":
+            status_color, status_text, raw_state = _check_queue_health()
+        elif "func-drillsergeant" in name or "app-drillsergeant" in name:
             res_raw = run_az_cmd(["webapp", "show", "--name", name, "--resource-group", RESOURCE_GROUP, "-o", "json"])
             if res_raw:
                 try:
@@ -127,63 +194,160 @@ def fetch_resource_health():
             status_text = "Online / Provisioned"
 
         status_list.append({
-            "name": name,
-            "type": r_type,
-            "color": status_color,
+            "name":        name,
+            "type":        r_type,
+            "color":       status_color,
             "status_text": status_text,
-            "raw_state": raw_state
+            "raw_state":   raw_state
         })
 
     return status_list
 
+def _normalize_infra_resource(row_dict):
+    """
+    Extract a normalised resource label from an AzureDiagnostics / infra log row.
+    Returns a string that matches one of the RESOURCE_LOG_ALIASES keys so the
+    frontend filter maps card-clicks to infrastructure log lines correctly.
+    """
+    resource_id = (row_dict.get("ResourceId") or row_dict.get("_ResourceId") or "").upper()
+    category    = (row_dict.get("Category") or row_dict.get("OperationName") or "").upper()
+
+    if "VAULTS" in resource_id or "VAULTS" in category:
+        return "kv-drillsergeant-7626"
+    if "STORAGEACCOUNTS" in resource_id:
+        if "QUEUESERVICES" in resource_id or "STORAGEQUEUELOGS" in category:
+            return "telegram-messages"
+        return "stdrillsergeant7626"
+    if "SERVERFARMS" in resource_id:
+        return "plan-drillsergeant"
+
+    # Fallback: match on last path segment of the ResourceId
+    parts = resource_id.split("/")
+    if parts:
+        last = parts[-1].lower()
+        for key in RESOURCE_LOG_ALIASES:
+            if key.lower() in last or last in key.lower():
+                return key
+    return "Infrastructure"
+
 def fetch_live_logs():
-    kql = "union traces, requests, exceptions | where timestamp > ago(24h) | order by timestamp desc | take 150"
+    """
+    Query the App Insights workspace for the last 150 log events across:
+
+    Application telemetry (always present):
+      traces, requests, exceptions
+
+    Infrastructure logs (require diagnostic settings – see enable_infra_diagnostics.sh):
+      AzureDiagnostics  – Key Vault audit events, App Service Plan events
+      StorageBlobLogs   – Blob storage read/write operations
+      StorageQueueLogs  – telegram-messages queue enqueue/dequeue events
+      AzureActivity     – Azure control-plane operations
+
+    Until diagnostic settings are applied the infra tables are empty; the
+    isfuzzy=true flag makes the union degrade gracefully (no errors).
+    """
+    kql = """
+union isfuzzy=true
+    (traces
+     | project timestamp, itemType='trace',
+               message, severityLevel, cloud_RoleName, ResourceId=''),
+    (requests
+     | project timestamp, itemType='request',
+               message=name, severityLevel=toint(0), cloud_RoleName, ResourceId=''),
+    (exceptions
+     | project timestamp, itemType='exception',
+               message=outerMessage, severityLevel=toint(3), cloud_RoleName, ResourceId=''),
+    (AzureDiagnostics
+     | where TimeGenerated > ago(24h)
+     | project timestamp=TimeGenerated, itemType='azurediag',
+               message=strcat('[', Category, '] ', OperationName,
+                              iif(isnotempty(ResultDescription), strcat(' -> ', ResultDescription), '')),
+               severityLevel=toint(iif(ResultType in ('Success','Succeeded'), 0, 2)),
+               cloud_RoleName='', ResourceId),
+    (StorageBlobLogs
+     | where TimeGenerated > ago(24h)
+     | project timestamp=TimeGenerated, itemType='storagebloblog',
+               message=strcat('[BlobOp] ', operationName, ' | status=', tostring(statusCode),
+                              iif(isnotempty(authenticationHash), strcat(' | auth=', authenticationHash), '')),
+               severityLevel=toint(iif(statusCode < 300, 0, 2)),
+               cloud_RoleName='', ResourceId=tostring(_ResourceId)),
+    (StorageQueueLogs
+     | where TimeGenerated > ago(24h)
+     | project timestamp=TimeGenerated, itemType='storagequeuelog',
+               message=strcat('[QueueOp] ', operationName, ' | status=', tostring(statusCode)),
+               severityLevel=toint(iif(statusCode < 300, 0, 2)),
+               cloud_RoleName='', ResourceId=tostring(_ResourceId)),
+    (AzureActivity
+     | where TimeGenerated > ago(24h)
+     | project timestamp=TimeGenerated, itemType='azureactivity',
+               message=strcat('[Activity] ', OperationNameValue, ' | ', ActivityStatusValue),
+               severityLevel=toint(iif(ActivityStatusValue == 'Success', 0, 1)),
+               cloud_RoleName='', ResourceId)
+| where timestamp > ago(24h)
+| order by timestamp desc
+| take 150
+""".strip()
+
     logs_raw = run_az_cmd(["monitor", "app-insights", "query", "--app", APP_INSIGHTS_ID, "--analytics-query", kql, "-o", "json"])
     formatted_logs = []
+
     if logs_raw:
         try:
-            data = json.loads(logs_raw)
-            table = data.get("tables", [{}])[0]
+            data    = json.loads(logs_raw)
+            table   = data.get("tables", [{}])[0]
             columns = [c.get("name") for c in table.get("columns", [])]
-            rows = table.get("rows", [])
+            rows    = table.get("rows", [])
 
             for row in rows:
-                row_dict = dict(zip(columns, row))
-                ts = row_dict.get("timestamp", "")
-                item_type = row_dict.get("itemType", "trace")
-                message = row_dict.get("message") or row_dict.get("name") or row_dict.get("outerMessage") or "Event logged"
-                severity = row_dict.get("severityLevel")
-                
+                row_dict   = dict(zip(columns, row))
+                ts         = row_dict.get("timestamp", "")
+                item_type  = row_dict.get("itemType", "trace")
+                message    = (row_dict.get("message")
+                              or row_dict.get("name")
+                              or row_dict.get("outerMessage")
+                              or "Event logged")
+                severity   = row_dict.get("severityLevel")
+                cloud_role = (row_dict.get("cloud_RoleName") or "").strip()
+
+                # Determine severity label
                 level = "INFO"
-                if item_type == "exception" or (severity is not None and severity >= 3):
+                if item_type == "exception" or (severity is not None and int(severity) >= 3):
                     level = "ERROR"
-                elif severity == 2:
+                elif severity is not None and int(severity) in (1, 2):
                     level = "WARNING"
 
-                role_name = row_dict.get("cloud_RoleName") or "Unknown"
+                # Determine resource label for frontend filtering
+                if cloud_role:
+                    resource = cloud_role
+                elif item_type in ("azurediag", "storagebloblog", "storagequeuelog", "azureactivity"):
+                    resource = _normalize_infra_resource(row_dict)
+                else:
+                    resource = "Unknown"
+
                 formatted_logs.append({
                     "timestamp": ts,
-                    "level": level,
-                    "type": item_type,
-                    "message": str(message),
-                    "resource": str(role_name)
+                    "level":     level,
+                    "type":      item_type,
+                    "message":   str(message),
+                    "resource":  str(resource)
                 })
+
         except Exception as e:
             formatted_logs.append({
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "level": "INFO",
-                "type": "system",
-                "message": f"Log query trace: {str(e)}",
-                "resource": "System"
+                "level":     "INFO",
+                "type":      "system",
+                "message":   f"Log query trace: {str(e)}",
+                "resource":  "System"
             })
-    
+
     if not formatted_logs:
         formatted_logs.append({
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "level": "INFO",
-            "type": "system",
-            "message": "Connected to App Insights (appi-drillsergeant-7626). Listening for telemetry events.",
-            "resource": "System"
+            "level":     "INFO",
+            "type":      "system",
+            "message":   "Connected to App Insights (appi-drillsergeant-7626). Listening for telemetry events.",
+            "resource":  "System"
         })
     else:
         formatted_logs.sort(key=lambda x: x.get("timestamp", ""))
@@ -233,10 +397,10 @@ def fetch_unit_economics():
                     pass
 
     return {
-        "total_24h_cost_usd": round(total_24h_cost, 6),
-        "total_24h_transactions": total_transactions,
-        "service_breakdown": {k: round(v, 6) for k, v in service_breakdown.items()},
-        "operation_counts": operation_counts
+        "total_24h_cost_usd":      round(total_24h_cost, 6),
+        "total_24h_transactions":  total_transactions,
+        "service_breakdown":       {k: round(v, 6) for k, v in service_breakdown.items()},
+        "operation_counts":        operation_counts
     }
 
 def background_telemetry_loop():
@@ -250,10 +414,10 @@ def background_telemetry_loop():
             r = verify_and_ensure_rbac()
 
             with CACHE_LOCK:
-                TELEMETRY_CACHE["health"] = h
-                TELEMETRY_CACHE["logs"] = l
+                TELEMETRY_CACHE["health"]    = h
+                TELEMETRY_CACHE["logs"]      = l
                 TELEMETRY_CACHE["economics"] = e
-                TELEMETRY_CACHE["rbac"] = r
+                TELEMETRY_CACHE["rbac"]      = r
         except Exception as ex:
             print(f"[BACKGROUND ERROR] {str(ex)}", file=sys.stderr)
         time.sleep(10)
@@ -317,12 +481,12 @@ if __name__ == "__main__":
     t.start()
 
     cert_file = os.path.join(os.path.dirname(__file__), "cert.pem")
-    key_file = os.path.join(os.path.dirname(__file__), "key.pem")
+    key_file  = os.path.join(os.path.dirname(__file__), "key.pem")
 
     use_ssl = os.path.exists(cert_file) and os.path.exists(key_file)
     ports_to_try = [443, 8443, 80, 5000] if use_ssl else [80, 8080, 5000]
     
-    httpd = None
+    httpd       = None
     active_port = None
 
     for p in ports_to_try:
@@ -349,10 +513,10 @@ if __name__ == "__main__":
             use_ssl = False
 
     if use_ssl:
-        url_str = "https://drillsergeant.internal" if active_port == 443 else f"https://drillsergeant.internal:{active_port}"
+        url_str      = "https://drillsergeant.internal" if active_port == 443 else f"https://drillsergeant.internal:{active_port}"
         scheme_label = "HTTPS"
     else:
-        url_str = "http://drillsergeant.internal" if active_port == 80 else f"http://drillsergeant.internal:{active_port}"
+        url_str      = "http://drillsergeant.internal" if active_port == 80 else f"http://drillsergeant.internal:{active_port}"
         scheme_label = "HTTP"
 
     print(f"[SERVER ONLINE] Drill Sergeant Observability Dashboard listening on {url_str} ({scheme_label} on 0.0.0.0:{active_port})")
