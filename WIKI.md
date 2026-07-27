@@ -92,9 +92,9 @@ graph TD
 
 | Resource Name | Azure Type | SKU / Tier | Function & Role | Cost Dynamics |
 | :--- | :--- | :--- | :--- | :--- |
-| **`plan-drillsergeant`** | App Service Plan | `F1` (Free Tier) | Hosts Function App & Web App on Linux containers. | **€0.00 / month** |
-| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (F1) | Core .NET 10 serverless host (`dotnet-isolated`). | **€0.00 / month** |
-| **`app-drillsergeant-tts-7626`** | Azure Web App | Dedicated (F1) | Cloud MCP Text-to-Speech Server API. | **€0.00 / month** |
+| **`plan-drillsergeant`** | App Service Plan | `B1` (Basic) / `F1` (Free) | Hosts Function App & Web App on Linux containers (B1 during dev/demos with AlwaysOn, F1 for daily cron). | **~$0.018 / hr** (~$13.00/mo) |
+| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (B1/F1) | Core .NET 10 serverless host (`dotnet-isolated`). | **App Service Plan** |
+| **`app-drillsergeant-tts-7626`** | Azure Web App | Dedicated (B1/F1) | Cloud MCP Text-to-Speech Server API. | **App Service Plan** |
 | **`stdrillsergeant7626`** | Storage Account | Standard LRS | Manages `telegram-messages` Queue & Blob containers (`user-state`, `candidate-profile`, `audio-briefs`, `billing-ledger`). | **Consumption-based** (~$0.01/mo) |
 | **`kv-drillsergeant-7626`** | Key Vault | Standard | Cryptographic secret storage accessed via Managed Identity. | **Micro-transactional** |
 | **`drill-sergeant-resource`** | Azure AI Services | `S0` (Standard) | Azure OpenAI hosting deployment `gpt-4.1-nano`. | **$0.00000015 / in token, $0.00000060 / out token** |

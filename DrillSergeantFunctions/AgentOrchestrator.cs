@@ -175,7 +175,7 @@ namespace DrillSergeantFunctions
                 string costReport = await _billingService.GetCostSummaryAsync(viewMode);
                 
                 receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
-                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}";
 
@@ -213,7 +213,7 @@ namespace DrillSergeantFunctions
                                      $"*Tap any command button below to begin execution!*";
 
                 receipt = $"\n\n💸 **Transaction Cost**: ${(2 * CostQueueOp):F8}\n" +
-                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}";
 
@@ -248,7 +248,7 @@ namespace DrillSergeantFunctions
                 await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", scoutOpenAiCost, $"Scout prompt: {scoutInputTokens} input, {scoutOutputTokens} output tokens", scoutInputTokens + scoutOutputTokens);
 
                 receipt = $"\n\n💸 **Transaction Cost**: ${totalCost:F8}\n" +
-                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                                  $"• OpenAI LLM Completion: ${scoutOpenAiCost:F8} (Input: {scoutInputTokens}, Output: {scoutOutputTokens})";
@@ -287,7 +287,7 @@ namespace DrillSergeantFunctions
                 await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", planOpenAiCost, $"Wedge Strategist prompt: {planInputTokens} input, {planOutputTokens} output tokens", planInputTokens + planOutputTokens);
 
                 receipt = $"\n\n💸 **Transaction Cost**: ${totalPlanCost:F8}\n" +
-                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                                  $"• Agent 3 (Wedge Strategy LLM): ${planOpenAiCost:F8} (Input: {planInputTokens}, Output: {planOutputTokens})";
@@ -340,7 +340,7 @@ namespace DrillSergeantFunctions
                 double totalSpeakCost = (2 * CostQueueOp) + CostBlobUpload + CostBlobRead + ttsCost;
 
                 receipt = $"\n\n💸 **Transaction Cost**: ${totalSpeakCost:F8}\n" +
-                                 $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                                 $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                                  $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                                  $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                                  $"• Blob Upload (audio-briefs): ${CostBlobUpload:F8}\n" +
@@ -380,7 +380,7 @@ namespace DrillSergeantFunctions
             await _billingService.LogTransactionAsync("OpenAI LLM Completion", "Azure OpenAI (LLM)", openaiCost, $"Prompt: {inputTokens} input, {outputTokens} output tokens", inputTokens + outputTokens);
 
             receipt = $"\n\n💸 **Transaction Cost**: ${totalScriptCost:F8}\n" +
-                             $"• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                             $"• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                              $"• Queue Enqueue operation: ${CostQueueOp:F8}\n" +
                              $"• Queue Dequeue operation: ${CostQueueOp:F8}\n" +
                              $"• OpenAI LLM Completion: ${openaiCost:F8} (Input: {inputTokens}, Output: {outputTokens})";
@@ -474,24 +474,48 @@ namespace DrillSergeantFunctions
                     }
                     catch { }
 
+                    bool isErrorResponse = mcpResultText.Contains("TooManyRequests", StringComparison.OrdinalIgnoreCase) ||
+                                           mcpResultText.Contains("RESOURCE_EXHAUSTED", StringComparison.OrdinalIgnoreCase) ||
+                                           mcpResultText.Contains("Quota exceeded", StringComparison.OrdinalIgnoreCase) ||
+                                           mcpResultText.Contains("429", StringComparison.OrdinalIgnoreCase) ||
+                                           mcpResultText.Contains("ERROR", StringComparison.OrdinalIgnoreCase);
+
                     string defaultPath = Path.Combine(Path.GetTempPath(), "generated_audio.wav");
                     int idx = mcpResultText.IndexOf(".wav", StringComparison.OrdinalIgnoreCase);
-                    if (idx > 0)
+                    if (idx > 0 && !isErrorResponse)
                     {
                         int startIdx = mcpResultText.LastIndexOf(' ', idx);
                         if (startIdx == -1) startIdx = 0; else startIdx++;
                         defaultPath = mcpResultText.Substring(startIdx, idx - startIdx + 4).Trim('\'', '\"');
+                        return defaultPath;
                     }
+
+                    if (!preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logger.LogWarning("[TTS FALLBACK] Gemini TTS failed or quota exceeded ({Error}). Automatically falling back to Azure Speech TTS.", mcpResultText);
+                        return await CallMcpTtsToolAsync("azure", transcript);
+                    }
+
                     return defaultPath;
                 }
                 else
                 {
                     _logger.LogError("[MCP ERROR] Server returned code {Code}", mcpResponse.StatusCode);
+                    if (!preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logger.LogWarning("[TTS FALLBACK] Gemini TTS HTTP {Code}. Falling back to Azure Speech TTS.", mcpResponse.StatusCode);
+                        return await CallMcpTtsToolAsync("azure", transcript);
+                    }
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "[MCP ERROR] Failed to connect to local MCP server upstream.");
+                if (!preferredProvider.Equals("azure", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogWarning("[TTS FALLBACK] Exception during Gemini TTS. Falling back to Azure Speech TTS.");
+                    return await CallMcpTtsToolAsync("azure", transcript);
+                }
             }
             
             return "dummy_error_path.wav";
@@ -647,7 +671,7 @@ namespace DrillSergeantFunctions
             string briefingLine = $"• 📢 Agent 1 (Drill Sergeant LLM): ${briefingOpenAiCost:F8} (Input: {briefingInputTokens} tkn, Output: {briefingOutputTokens} tkn ~{briefingCharCount} chars)";
 
             string receipt = $"\n\n💸 **Transaction Cost Breakdown**: ${totalBriefingCost:F8}\n" +
-                             $"• ⚡ Telegram Webhook Compute: $0.00000000 (F1 tier)\n" +
+                             $"• ⚡ Telegram Webhook Compute: $0.00000000 (B1 Basic tier allocated)\n" +
                              $"• 📦 Queue Enqueue/Dequeue: ${(2 * CostQueueOp):F8}\n" +
                              $"{scoutLine}\n" +
                              $"{wedgeLine}\n" +

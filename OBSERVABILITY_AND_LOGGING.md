@@ -20,7 +20,7 @@ To guarantee complete financial accuracy, `BillingService.cs` was upgraded to a 
 5. **Azure Blob Storage**: Blob upload ($0.000005/op) and SAS read operations ($0.0000004/op).
 6. **Azure Queue Storage**: `telegram-messages` Enqueue/Dequeue operations ($0.00000004/op).
 7. **Azure Key Vault**: Secret resolution & Managed Identity token reads ($0.0000003/op).
-8. **Telegram Webhook Compute**: Function App executions (Tracking against the 1M free F1 executions).
+8. **Telegram Webhook Compute**: Function App executions (Tracked against App Service Plan allocation: B1 Basic Tier for AlwaysOn dev/demos, F1 Free Tier fallback).
 
 ### Real-Time Ledger & Hybrid Summary Implementation
 Every major orchestrator checkpoint within `AgentOrchestrator.cs` commits a `LedgerTransaction` to an immutable `ledger.json` blob housed within the `billing-ledger` container in `stdrillsergeant7626`.

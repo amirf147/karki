@@ -9,7 +9,7 @@ This document details the end-to-end telemetry, component topology, current oper
 The system relies on a decoupled cloud infrastructure pattern, ensuring asynchronous resilience, zero static cost, and minimal response latency.
 
 ### The Serverless Host
-* **`func-drillsergeant-7626`**: The core orchestrator. A .NET 10 Isolated Worker Azure Function App running on an Azure App Service Plan (F1 Free plan, Linux container). It handles:
+* **`func-drillsergeant-7626`**: The core orchestrator. A .NET 10 Isolated Worker Azure Function App running on an Azure App Service Plan (`plan-drillsergeant`, B1 Basic plan with AlwaysOn for active dev/demos, F1 Free plan fallback, Linux container). It handles:
   - **Webhook Ingestion**: `TelegramWebhookFunction.cs`
   - **Queue Trigger Worker**: `AgentWorkerFunction.cs`
   - **Command Router & LLM Orchestrator**: `AgentOrchestrator.cs`

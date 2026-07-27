@@ -232,7 +232,7 @@ namespace DrillSergeantFunctions.Services
                     sb.AppendLine("🎁 **Free Tier Quotas Remaining:**");
                     double remainingTts = Math.Max(0.0, 500000.0 - azureTtsMonthChars);
                     sb.AppendLine($"• **Azure Speech TTS**: {azureTtsMonthChars:N0} / 500,000 chars used ({remainingTts:N0} remaining)");
-                    sb.AppendLine($"• **Compute Execution**: 100% Free F1 Plan");
+                    sb.AppendLine($"• **Compute Execution**: Azure B1 Basic Plan ($0.018/hr)");
                 }
                 else if (modeLower == "lifetime" || modeLower == "total" || modeLower == "all")
                 {

@@ -9,7 +9,7 @@ This document provides a deep, single-source-of-truth architectural analysis of 
 **Goal:** Map physical coupling, service boundaries, cloud resources, and namespace hierarchies.
 
 **Analytical Summary:**
-- **Serverless Host (`func-drillsergeant-7626`)**: Built on .NET 10 Isolated Worker on an Azure App Service Plan (`plan-drillsergeant`, F1 Free Tier, Linux container).
+- **Serverless Host (`func-drillsergeant-7626`)**: Built on .NET 10 Isolated Worker on an Azure App Service Plan (`plan-drillsergeant`, B1 Basic Tier for active dev/demos with AlwaysOn, configurable to F1 Free Tier for single-daily scheduled cron operation, Linux container).
   - **Ingestion**: `TelegramWebhookFunction.cs` receives webhooks over HTTP, enqueues base64 JSON payloads to `telegram-messages` queue in `stdrillsergeant7626`, and immediately returns HTTP `200 OK`.
   - **Orchestration & Command Routing**: `AgentWorkerFunction.cs` dequeues messages and delegates to `AgentOrchestrator.cs`. Commands are parsed via robust token matching (`mainCmd` extraction stripping `@botname` suffixes).
   - **The 3-Agent Triad Services**:

@@ -70,7 +70,7 @@ _ = Task.Run(async () =>
             await billingService.LogTransactionAsync("Service Startup Probe", "Telegram Webhook Compute", 0.0, "System startup notification", 1);
             
             string receipt = "\n\n💸 **Transaction Cost**: $0.00000000\n" +
-                             "• Telegram Webhook Compute: $0.000000 (F1 tier)\n" +
+                             "• Telegram Webhook Compute: $0.000000 (B1 Basic tier allocated)\n" +
                              "• Queue Dequeue operation: $0.000000 (0 ops)";
 
             await telegramService.SendTextMessageAsync(chatId, "Hello! Drill Sergeant service setup is complete. The system is online." + receipt);

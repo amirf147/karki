@@ -1,6 +1,7 @@
 import http.server
 import json
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -159,18 +160,21 @@ def fetch_live_logs():
                 elif severity == 2:
                     level = "WARNING"
 
+                role_name = row_dict.get("cloud_RoleName") or "Unknown"
                 formatted_logs.append({
                     "timestamp": ts,
                     "level": level,
                     "type": item_type,
-                    "message": str(message)
+                    "message": str(message),
+                    "resource": str(role_name)
                 })
         except Exception as e:
             formatted_logs.append({
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "level": "INFO",
                 "type": "system",
-                "message": f"Log query trace: {str(e)}"
+                "message": f"Log query trace: {str(e)}",
+                "resource": "System"
             })
     
     if not formatted_logs:
@@ -178,8 +182,11 @@ def fetch_live_logs():
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": "INFO",
             "type": "system",
-            "message": "Connected to App Insights (appi-drillsergeant-7626). Listening for telemetry events."
+            "message": "Connected to App Insights (appi-drillsergeant-7626). Listening for telemetry events.",
+            "resource": "System"
         })
+    else:
+        formatted_logs.sort(key=lambda x: x.get("timestamp", ""))
 
     return formatted_logs
 
@@ -309,11 +316,49 @@ if __name__ == "__main__":
     t = threading.Thread(target=background_telemetry_loop, daemon=True)
     t.start()
 
-    server_address = ("localhost", PORT)
-    httpd = http.server.ThreadingHTTPServer(server_address, DashboardRequestHandler)
-    print(f"[SERVER ONLINE] Drill Sergeant Observability Dashboard listening on http://localhost:{PORT}")
+    cert_file = os.path.join(os.path.dirname(__file__), "cert.pem")
+    key_file = os.path.join(os.path.dirname(__file__), "key.pem")
+
+    use_ssl = os.path.exists(cert_file) and os.path.exists(key_file)
+    ports_to_try = [443, 8443, 80, 5000] if use_ssl else [80, 8080, 5000]
+    
+    httpd = None
+    active_port = None
+
+    for p in ports_to_try:
+        try:
+            server_address = ("0.0.0.0", p)
+            httpd = http.server.ThreadingHTTPServer(server_address, DashboardRequestHandler)
+            active_port = p
+            break
+        except OSError as err:
+            print(f"[PORT BIND WARNING] Port {p} unavailable ({err}). Trying next fallback port...", file=sys.stderr)
+
+    if not httpd:
+        print("[FATAL ERROR] Could not bind dashboard server to any available port.", file=sys.stderr)
+        sys.exit(1)
+
+    if use_ssl:
+        try:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certfile=cert_file, keyfile=key_file)
+            httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
+            print("[SSL SUCCESS] SSL certificate & private key loaded successfully.")
+        except Exception as ssl_err:
+            print(f"[SSL WARNING] Failed to wrap socket with SSL ({ssl_err}). Falling back to HTTP.", file=sys.stderr)
+            use_ssl = False
+
+    if use_ssl:
+        url_str = "https://drillsergeant.internal" if active_port == 443 else f"https://drillsergeant.internal:{active_port}"
+        scheme_label = "HTTPS"
+    else:
+        url_str = "http://drillsergeant.internal" if active_port == 80 else f"http://drillsergeant.internal:{active_port}"
+        scheme_label = "HTTP"
+
+    print(f"[SERVER ONLINE] Drill Sergeant Observability Dashboard listening on {url_str} ({scheme_label} on 0.0.0.0:{active_port})")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping dashboard server...")
         httpd.server_close()
+

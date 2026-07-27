@@ -50,9 +50,9 @@ These are the primary components of your running service.
 
 | Resource Name | Type | Billing Pricing Tier (SKU) | Cost Dynamics / Impact |
 | :--- | :--- | :--- | :--- |
-| **`plan-drillsergeant`** | App Service Plan | `F1` (Free Plan) | **€0.00 / month**. This is a free plan, so running apps on it does not incur flat hourly costs. |
-| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (runs on Free Plan) | **€0.00 / month**. Runs inside a Linux container on your free App Service plan. |
-| **`app-drillsergeant-tts-7626`** | Web App (TTS Server) | Dedicated (runs on Free Plan) | **€0.00 / month**. Runs on the free App Service plan. |
+| **`plan-drillsergeant`** | App Service Plan | `B1` (Basic Plan) / `F1` (Free Fallback) | **~$0.018 / hour** (~$13.00/month). Currently scaled to B1 with `AlwaysOn` enabled for live demo recordings and high-frequency webhook testing. Can be scaled back down to `F1` (€0.00/month) once active interactive testing completes. |
+| **`func-drillsergeant-7626`** | Azure Function App | Dedicated (runs on B1/F1 Plan) | Core .NET 10 Isolated Worker orchestrator. Runs inside Linux container. |
+| **`app-drillsergeant-tts-7626`** | Web App (TTS Server) | Dedicated (runs on B1/F1 Plan) | Cloud MCP Text-to-Speech Server API. |
 | **`crdrillsergeant7626`** | Container Registry | `Basic` SKU | **~€0.16 / day** (~€5.00/month). **This is why you were charged.** The Basic Container Registry has a daily fee regardless of whether it is active or stopped. |
 | **`drill-sergeant-resource`** | Azure AI Services (OpenAI) | `S0` (Standard) | **Consumption-based**. You only pay for what you use (per token sent/received). If stopped or inactive, it costs **€0.00**. |
 | **`drill-sergeant-speech`** | Cognitive Speech | `F0` (Free) | **€0.00**. Limited free speech synthesis tier. |

@@ -273,4 +273,20 @@ extracted_logs*/
 test_extract/
 docker_logs.txt
 git_log_files.txt
-publish.zip
+publish.zip
+
+# Certificates, Keys, and Private Credentials
+*.pem
+*.pfx
+*.key
+*.crt
+*.cer
+cert.pem
+key.pem
+cert.pfx
+
+# Local environment & temporary telemetry caches
+.env
+*.env
+temp_ledger_dashboard.json
+

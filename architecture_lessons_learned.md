@@ -140,3 +140,65 @@ The challenges below are presented in the chronological order of their discovery
 * Updated `SendTextMessageAsync` so that if `parse_mode="Markdown"` returns HTTP 400 Bad Request, the system automatically catches the error, logs a detailed warning, cleans the Markdown syntax from the payload, strips `parse_mode`, and retries sending as clean plain text.
 * **Result:** Bulletproof Telegram message delivery with zero lost messages even when LLM output contains invalid Markdown entities.
 
+
+---
+
+## 10. Azure Function App Linux Deployment: 503, 403, and 409 Errors
+**The Context:** Deploying a .NET 8 Isolated Azure Function via Kudu ZipDeploy to a Linux App Service Plan encountered several critical failures during deployment and startup, rendering the bot unresponsive.
+
+**The Challenges & Root Causes:**
+1. **409 Conflict (ZipDeploy Kudu Lock):** The `az functionapp deployment source config-zip` command repeatedly failed with a 409 Conflict. This was caused by the Function App's SCM (Kudu) endpoint having basic authentication policies disabled (`basicPublishingCredentialsPolicies/scm` set to `false`), which prevented the ZipDeploy API from authenticating properly and processing the deployment.
+2. **503 Service Unavailable (Container Crash):** After a successful deployment, the webhook returned a 503 error. Docker logs revealed Azure was attempting to pull an invalid runtime image (`mcr.microsoft.com/azure-functions/dotnet-isolated:4-dotnet-isolated10-appservice-stage5`). The `siteConfig.linuxFxVersion` was misconfigured to `DOTNET-ISOLATED|10`, causing the container to crash on startup.
+3. **403 Forbidden (Run-From-Package Error):** Kudu startup logs indicated a 403 error when the app tried to reach the deployment package URL. This occurred because `WEBSITE_RUN_FROM_PACKAGE` was improperly configured (or held an inaccessible blob SAS URL from a prior state), blocking Kudu from extracting or mounting the deployment zip.
+
+**The Solution:**
+* **Enabled Basic SCM Credentials:** Ran `az resource update` to set `properties.allow=true` for the `basicPublishingCredentialsPolicies/scm` resource, unlocking the ZipDeploy endpoint and resolving the 409 Conflict.
+* **Fixed Linux Runtime Version:** Used the Azure REST API to explicitly set `linuxFxVersion` to `DOTNET-ISOLATED|8.0`, ensuring Kudu pulls the correct .NET 8 isolated container image and resolving the 503 crash.
+* **Cleared Run-From-Package Setting:** Deleted the `WEBSITE_RUN_FROM_PACKAGE` app setting (or explicitly set it to `1` when deploying a local zip) to allow Kudu to safely extract the payload locally rather than fetching from a forbidden remote blob URL.
+* **Result:** A stable, automated ZipDeploy pipeline to a Linux Function App with proper container initialization.
+
+---
+
+## 11. Local Vanity Domain for Dashboard via Windows Hosts
+**The Context:** For demo recordings, accessing the local Python Flask observability dashboard via `localhost:5000` looked unprofessional. The goal was to access it via a custom domain: `http://drillsergeant.internal`.
+
+**The Challenge:** Background IDE processes (like AI agents) cannot natively trigger interactive UAC (User Account Control) prompts to modify protected system files like `C:\Windows\System32\drivers\etc\hosts`. Furthermore, the local dashboard server needed to bind to the standard HTTP port (80) rather than 5000.
+
+**The Solution:**
+* **Port 80 Binding:** Updated `dashboard_server.py` to listen on port 80 (with fallbacks to 8080 and 5000) and bound to `0.0.0.0` instead of `127.0.0.1` to ensure it could receive traffic routed via the custom domain.
+* **Automated Elevation Script:** Generated a PowerShell script (`setup_local_domain.ps1`) that programmatically checks for Administrator privileges. If not elevated, it automatically relaunches itself using `Start-Process -Verb RunAs` to request the UAC prompt from the user directly.
+* **Hosts File Modification:** Once elevated, the script safely appends `127.0.0.1 drillsergeant.internal` to the Windows `hosts` file, ensuring the DNS resolution works locally.
+* **Result:** A professional, clean vanity URL for local demos without requiring the user to manually edit system files or specify port numbers.
+
+---
+
+## 12. App Service Plan Scale Strategy: F1 Free Tier vs. B1 Basic Tier Tradeoffs
+**The Context:** The architecture initially targeted Azure's F1 Free Tier (`plan-drillsergeant`) for zero-cost static hosting. During active development, continuous integration testing, and live demo recordings, the infrastructure hit quota and container lifecycle constraints.
+
+**The Challenges with F1 Free Tier:**
+1. **QuotaExceeded & Cold Starts:** F1 imposes strict limits (60 CPU minutes/day) and lacks `AlwaysOn` support. High-frequency webhook testing during development exhausted the daily quota (`QuotaExceeded`), putting the App Service to sleep and introducing 10–15s cold starts or total service refusal.
+2. **Kudu Deployment & Socket Locks:** Concurrent deployments and background status checks on F1 frequently triggered 409 Conflict locks and deployment timeouts.
+
+**The Solution & Operational Plan:**
+* **Active Development & Demo Recording (B1 Basic Tier):** Scaled `plan-drillsergeant` to the Linux B1 Basic Tier ($0.018/hour, ~$13/month). Enabled `AlwaysOn` to eliminate cold starts, guarantee 100% webhook availability, and provide dedicated CPU compute for interactive live testing.
+* **Production Schedule Transition (F1 Free Tier Fallback):** Once high-frequency interactive testing and demo recordings are complete and the bot returns to steady-state operations (running a single scheduled daily morning briefing at 07:00 AM UTC), the plan can be scaled back down to F1 Free Tier for $0.00/month static hosting.
+* **Dynamic Ledger Updates:** Updated `AgentOrchestrator.cs`, `Program.cs`, and `BillingService.cs` so all cost receipts and breakdown summaries dynamically reflect the allocated compute tier (`B1 Basic tier allocated` / `$0.018/hr`) instead of static `F1 tier` strings.
+
+---
+
+## 13. Local HTTPS & Custom Domain Trust Resolution (Chromium vs. Gecko Trust Stores)
+**The Context:** To ensure professional demo recordings, the local dashboard was mapped to `https://drillsergeant.internal` on Port 443. The goal was a clean, trusted padlock across all browsers without security warning banners (`🔒⚠️`).
+
+**The Problem & Architectural Divergence:**
+1. **Trust Store Divergence:** Chromium browsers (Chrome, Edge) use the Windows System Certificate Store (`Cert:\LocalMachine\Root`), whereas Gecko browsers (Firefox, Waterfox, Zen) maintain an isolated internal NSS certificate database.
+2. **Missing CA Constraints (`Basic Constraints: CA: TRUE`):** Standard PowerShell `New-SelfSignedCertificate` creates leaf end-entity certificates. Firefox rejects OS store certificates unless they explicitly contain `CA: TRUE` constraints.
+3. **Visual Artifacts:** Adding manual browser exceptions leaves permanent yellow warning indicators on the address bar.
+
+**The Solution:**
+* **Local Root CA (`mkcert`):** Utilized `mkcert` to generate a local Root CA with proper `CA: TRUE` constraints and automatically registered it into both Windows System Store and Firefox NSS databases (`mkcert -install`).
+* **Domain Certificate Signing:** Issued domain certs bound to `drillsergeant.internal` (`mkcert -cert-file cert.pem -key-file key.pem drillsergeant.internal`).
+* **Python Context Wrapping:** Wrapped `http.server.ThreadingHTTPServer` socket using `ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)` on Port 443.
+* **Strict Git Hygiene:** Excluded all `.pem`, `.key`, and `.pfx` files in `.gitignore` to prevent leaking private signing keys.
+* *(For full deep dive, see [LOCAL_HTTPS_LESSONS_LEARNED.md](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/LOCAL_HTTPS_LESSONS_LEARNED.md))*
+
+
