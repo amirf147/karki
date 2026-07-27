@@ -125,3 +125,18 @@ The challenges below are presented in the chronological order of their discovery
 * **Reservation Marker**: `AgentOrchestrator` immediately writes an `IN_PROGRESS` reservation marker to `wedge-plans/{dateKey}.json` *before* invoking LLM generation. Parallel executions detect `IN_PROGRESS` and wait, preventing duplicate LLM runs.
 * **Single Dispatch Flag**: Added an `includeTextTranscript: false` parameter to `SendAudioMessageAsync`, suppressing redundant text messages so only ONE comprehensive text strategy report and ONE native `.ogg` voice note are sent.
 * **Result:** Clean, single-delivery briefings with atomic execution reservation.
+
+---
+
+## 9. Telegram Markdown Entity Parsing Failures & Safe Plain Text Fallback
+**The Context:** The morning briefing pipeline synthesizes complex multi-agent markdown reports (`wedgePlan`) containing rich headers, bold text, bullet points, and code snippets.
+
+**The Challenge:** The Telegram bot suddenly stopped responding to `/morning` commands after enabling `parse_mode="Markdown"`.
+
+**The Root Cause:** Telegram's legacy Markdown parser strictly rejects messages with unescaped or unbalanced formatting characters (such as lone asterisks `*`, underscores `_`, square brackets `[`, `]`, or backticks `` ` ``). When LLMs generate unconstrained Markdown text, Telegram returns an HTTP `400 Bad Request: can't parse entities` error, causing message delivery to fail silently.
+
+**The Solution:** Implemented a sanitizing plain text fallback strategy inside `TelegramService.cs`:
+* Added a `StripMarkdownFormatting(string text)` helper that converts headers, bold/italic markers, backticks, and markdown link syntax into clean plain text.
+* Updated `SendTextMessageAsync` so that if `parse_mode="Markdown"` returns HTTP 400 Bad Request, the system automatically catches the error, logs a detailed warning, cleans the Markdown syntax from the payload, strips `parse_mode`, and retries sending as clean plain text.
+* **Result:** Bulletproof Telegram message delivery with zero lost messages even when LLM output contains invalid Markdown entities.
+

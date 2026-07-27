@@ -78,6 +78,14 @@ graph TD
     Orchestrator -->|"6. Generate SAS Token"| BlobStorage
     Orchestrator -->|"7. Download & ffmpeg (.wav -> .ogg)"| TelegramSvc["TelegramService"]
     TelegramSvc -->|"8. sendVoice"| User
+    
+    subgraph "Observability & Local Dashboard Layer"
+        Orchestrator -->|"Telemetry Traces"| AppInsights["appi-drillsergeant-7626<br/>(Application Insights)"]
+        CloudMCP -->|"Telemetry Traces"| AppInsights
+        Dashboard["Local Dashboard<br/>(localhost:5000)"] -->|"Az CLI / KQL Queries"| AppInsights
+        Dashboard -->|"Read ledger.json"| BlobStorage
+        Dashboard -->|"Verify RBAC"| AzureRBAC["Azure RBAC (Monitoring Reader)"]
+    end
 ```
 
 ### Complete Azure Resource Manifest

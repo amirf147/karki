@@ -55,6 +55,15 @@ graph TD
     CloudMCP -->|"Speech SDK (TCP)"| AzureTTS["Azure Speech API (en-US-AvaMultilingualNeural)"]
     CloudMCP -->|"Upload .wav"| BlobStorage
     
+    subgraph "Observability & Telemetry Layer"
+        Orchestrator -->|"Telemetry Traces & Logs"| AppInsights["Application Insights (appi-drillsergeant-7626)"]
+        CloudMCP -->|"Telemetry Traces & Logs"| AppInsights
+        DashboardServer["Local Dashboard Server (localhost:5000)"] -->|"Az CLI / KQL Queries"| AppInsights
+        DashboardServer -->|"Read billing-ledger/ledger.json"| BlobStorage
+        DashboardServer -->|"Verify RBAC (Monitoring Reader)"| AzureRBAC["Azure Resource Manager RBAC"]
+        DashboardUI["Local Web UI (dashboard/index.html)"] -->|"Polling /api/health, /api/logs, /api/economics"| DashboardServer
+    end
+
     Orchestrator -->|"Generate 10-Min SAS Token"| BlobStorage
     Orchestrator -->|"SendAudioMessageAsync(SAS_URL)"| TelegramService["TelegramService (ITelegramService)"]
     TelegramService -->|"Subprocess ffmpeg (.wav -> .ogg OPUS)"| FFmpeg["In-Container ffmpeg"]
@@ -229,4 +238,5 @@ graph TD
 - ✅ **Completed**: Robust command parsing (`mainCmd` extraction stripping `@botname` suffixes).
 - ✅ **Completed**: **Phase 1 Storage MVP** - Implemented `IStorageKnowledgeService` & `StorageKnowledgeService` using Azure Blob Storage. Ephemeral user transcript state saved to `user-state/{chatId}-last-script.txt`, candidate profiles loaded from `candidate-profile/{chatId}-resume.md`, resolving serverless cold-start data wipes.
 - ✅ **Completed**: **Phase 2 Autonomous Morning Briefing** - Added `MorningBriefingTimerFunction` (`[TimerTrigger("0 0 6 * * *")]`) and `/morning` on-demand command routing. Scout -> Wedge -> Drill Sergeant pipeline executes automatically, saving snapshots to `market-intel/` and `wedge-plans/` blob containers and delivering text + native voice notes to Telegram.
+- ✅ **Completed**: **Local Observability Dashboard (`localhost:5000`)** - Built lightweight python server + dark-themed hacker UI. Direct non-blocking KQL telemetry querying from App Insights (`appi-drillsergeant-7626`), real-time RBAC verification (`Monitoring Reader`), resource traffic light monitoring (`func-drillsergeant-7626`, `app-drillsergeant-tts-7626`, storage, key vault), live terminal stream, and unit economics cost ticker from `billing-ledger/ledger.json`.
 - 💡 **Nice-To-Have Roadmap**: **Telegram Voice Input (Whisper STT Integration)** - Intercepting native voice notes sent to Telegram bot and transcribing audio to text via Azure OpenAI Audio API.

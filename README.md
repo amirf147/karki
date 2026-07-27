@@ -47,6 +47,27 @@ graph TD
 4. **Hybrid Unit Economics Engine**: Real-time financial ledger tracking LLM tokens, Queue ops, Blob ops, TTS chars, and ACR Basic SKU baseline fees down to micro-cents via `/costs`.
 5. **Zero-Trust Security**: Authenticates with Azure Blob Storage and Key Vault using **Managed Identity (`DefaultAzureCredential`)** without hardcoded connection strings or secrets.
 6. **Autonomous Morning Briefing**: Serverless Timer Trigger (`TimerTrigger("0 0 4 * * *")`) generates and dispatches daily briefing reports and voice notes at 04:00 AM UTC.
+7. **Local Observability Dashboard**: Real-time hacker-style telemetry web dashboard running at `http://localhost:5000` backed by Application Insights KQL queries, RBAC verification, resource traffic lights, and Blob Storage ledger tickers.
+
+---
+
+## 📊 Local Observability Dashboard (`http://localhost:5000`)
+
+The project includes a lightweight, real-time local web dashboard for live monitoring and portfolio demonstrations:
+
+- **Hacker/Terminal Aesthetic**: Dark-themed UI displaying real-time infrastructure state, live logs, and financial telemetry.
+- **Resource Traffic Lights**: Live health indicators for core Azure resources (`func-drillsergeant-7626`, `app-drillsergeant-tts-7626`, Storage Account, Key Vault).
+- **Live Log Stream**: Direct KQL telemetry stream from Application Insights (`appi-drillsergeant-7626`) with severity filtering (INFO, WARN, ERR).
+- **24-Hour Unit Economics Ticker**: Real-time spend ticker reading directly from `billing-ledger/ledger.json` in Azure Blob Storage (`stdrillsergeant7626`).
+- **RBAC Verification**: Automatically verifies and assigns `Monitoring Reader` role on Azure resource group `drill-sergeant-rg`.
+
+### Launching the Dashboard
+
+```powershell
+python dashboard_server.py
+```
+
+Then open your browser to **[http://localhost:5000](http://localhost:5000)**.
 
 ---
 
@@ -77,3 +98,4 @@ This automated PowerShell deployment script:
 - Enforces Linux container pathing and sets `chmod +x` permissions on `binaries/ffmpeg`.
 - Packages `publish.zip` entry-by-entry.
 - Pushes the bundle to Azure Function App using Run-From-Package deployment.
+

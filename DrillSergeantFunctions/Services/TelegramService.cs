@@ -298,10 +298,11 @@ namespace DrillSergeantFunctions.Services
             if (!response.IsSuccessStatusCode)
             {
                 string errorBody = await response.Content.ReadAsStringAsync();
-                _logger.LogWarning("[TELEGRAM WARNING] sendMessage with parse_mode=Markdown failed: {Status} - {Body}. Retrying in plain text format...", response.StatusCode, errorBody);
+                _logger.LogWarning("[TELEGRAM WARNING] sendMessage with parse_mode=Markdown failed: {Status} - {Body}. Retrying in plain text format with stripped markdown...", response.StatusCode, errorBody);
 
-                // Fallback: strip parse_mode to ensure message delivery even if markdown entity parsing fails
+                // Fallback: strip parse_mode AND strip markdown formatting tags to ensure message delivery even if markdown entity parsing fails
                 payload.Remove("parse_mode");
+                payload["text"] = StripMarkdownFormatting(text);
                 string fallbackJson = JsonSerializer.Serialize(payload);
                 using var fallbackContent = new StringContent(fallbackJson, Encoding.UTF8, "application/json");
                 var fallbackResponse = await _httpClient.PostAsync(url, fallbackContent);
@@ -312,6 +313,24 @@ namespace DrillSergeantFunctions.Services
                     _logger.LogError("[TELEGRAM ERROR] Plain text sendMessage fallback failed: {Status} - {Body}", fallbackResponse.StatusCode, fallbackError);
                 }
             }
+        }
+
+        private static string StripMarkdownFormatting(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return text;
+
+            // Remove headers (# Header)
+            string result = System.Text.RegularExpressions.Regex.Replace(text, @"(?m)^#{1,6}\s*", "");
+            // Convert markdown links [text](url) to text (url)
+            result = System.Text.RegularExpressions.Regex.Replace(result, @"\[([^\]]+)\]\(([^)]+)\)", "$1 ($2)");
+            // Remove inline code backticks `code` or ```code```
+            result = System.Text.RegularExpressions.Regex.Replace(result, @"```?", "");
+            // Remove bold/italic asterisks and underscores (**bold**, *italic*, __bold__, _italic_)
+            result = System.Text.RegularExpressions.Regex.Replace(result, @"[*_]{1,3}", "");
+            // Remove remaining lone square brackets if any
+            result = System.Text.RegularExpressions.Regex.Replace(result, @"[\[\]]", "");
+
+            return result;
         }
     }
 }
