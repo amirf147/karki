@@ -289,4 +289,21 @@ cert.pfx
 .env
 *.env
 temp_ledger_dashboard.json
+
+# Build & deployment artifacts
+DrillSergeantFunctions/publish/
+DrillSergeantFunctions/binaries/
+publish.zip
+
+# Extracted debug logs & trace files
+DrillSergeantFunctions/extracted_logs/
+LogFiles/
+test_extract/
+Scout-Results/
+
+# Stray binaries
+*.dll
+
+# AI conversation artifacts (contain local file paths)
+response.md
 

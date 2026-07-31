@@ -9,7 +9,7 @@ on:
 env:
   AZURE_WEBAPP_NAME: 'app-drillsergeant-tts' # Update to match your actual Web App name
   AZURE_FUNCTIONAPP_NAME: 'func-drillsergeant' # Update to match your actual Function App name
-  DOTNET_VERSION: '8.0.x' 
+  DOTNET_VERSION: '10.0.x'
 
 jobs:
   build-and-deploy-tts:
@@ -22,18 +22,19 @@ jobs:
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
-      # Assuming csharp-tts-tool is pushed to the same repository under the 'csharp-tts-tool' folder
-      - name: Build and Publish TTS Tool
-        run: |
-          dotnet build ../csharp-tts-tool/csharp-tts-tool.csproj --configuration Release
-          dotnet publish ../csharp-tts-tool/csharp-tts-tool.csproj -c Release -o ${{env.DOTNET_ROOT}}/tts-app
+      # NOTE: The csharp-tts-tool is in a separate repository.
+      # To enable this step, add the TTS tool code to this repo or update the path.
+      # - name: Build and Publish TTS Tool
+      #   run: |
+      #     dotnet build ../csharp-tts-tool/csharp-tts-tool.csproj --configuration Release
+      #     dotnet publish ../csharp-tts-tool/csharp-tts-tool.csproj -c Release -o ${{env.DOTNET_ROOT}}/tts-app
 
-      - name: Deploy to Azure Web App
-        uses: azure/webapps-deploy@v2
-        with:
-          app-name: ${{ env.AZURE_WEBAPP_NAME }}
-          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
-          package: ${{env.DOTNET_ROOT}}/tts-app
+      # - name: Deploy to Azure Web App
+      #   uses: azure/webapps-deploy@v2
+      #   with:
+      #     app-name: ${{ env.AZURE_WEBAPP_NAME }}
+      #     publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+      #     package: ${{env.DOTNET_ROOT}}/tts-app
 
   build-and-deploy-agent:
     runs-on: ubuntu-latest

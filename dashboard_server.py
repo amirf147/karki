@@ -9,11 +9,11 @@ import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse
 
-PORT = 5000
-RESOURCE_GROUP = "drill-sergeant-rg"
-APP_INSIGHTS_ID = "***REDACTED_APP_INSIGHTS***"
-STORAGE_ACCOUNT = "stdrillsergeant7626"
-CONTAINER_NAME = "billing-ledger"
+PORT = int(os.environ.get("DASHBOARD_PORT", "5000"))
+RESOURCE_GROUP = os.environ.get("AZURE_RESOURCE_GROUP", "drill-sergeant-rg")
+APP_INSIGHTS_ID = os.environ.get("APP_INSIGHTS_ID", "")
+STORAGE_ACCOUNT = os.environ.get("AZURE_STORAGE_ACCOUNT", "")
+CONTAINER_NAME = os.environ.get("AZURE_LEDGER_CONTAINER", "billing-ledger")
 
 # In-memory thread-safe telemetry cache
 CACHE_LOCK = threading.Lock()

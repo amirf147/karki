@@ -199,7 +199,7 @@ The challenges below are presented in the chronological order of their discovery
 * **Domain Certificate Signing:** Issued domain certs bound to `drillsergeant.internal` (`mkcert -cert-file cert.pem -key-file key.pem drillsergeant.internal`).
 * **Python Context Wrapping:** Wrapped `http.server.ThreadingHTTPServer` socket using `ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)` on Port 443.
 * **Strict Git Hygiene:** Excluded all `.pem`, `.key`, and `.pfx` files in `.gitignore` to prevent leaking private signing keys.
-* *(For full deep dive, see [LOCAL_HTTPS_LESSONS_LEARNED.md](file:///c:/Users/Amir/Documents/Antigravity-Projects/Drill-Sergeant-Activity-Tracker/LOCAL_HTTPS_LESSONS_LEARNED.md))*
+* *(For full deep dive, see [LOCAL_HTTPS_LESSONS_LEARNED.md](LOCAL_HTTPS_LESSONS_LEARNED.md))*
 
 ---
 

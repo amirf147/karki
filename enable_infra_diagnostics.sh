@@ -14,9 +14,10 @@
 set -e
 
 # ── Configuration ────────────────────────────────────────────────────────────
-RG="drill-sergeant-rg"
-SUBSCRIPTION_ID="***REDACTED_SUBSCRIPTION_ID***"
-LAW_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RG}/providers/Microsoft.OperationalInsights/workspaces/law-drillsergeant-7626"
+RG="${AZURE_RESOURCE_GROUP:-drill-sergeant-rg}"
+SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:?'ERROR: Set AZURE_SUBSCRIPTION_ID environment variable before running this script.'}"
+LAW_NAME="${AZURE_LAW_NAME:-law-drillsergeant-7626}"
+LAW_ID="/subscriptions/${SUBSCRIPTION_ID}/resourceGroups/${RG}/providers/Microsoft.OperationalInsights/workspaces/${LAW_NAME}"
 
 KV_NAME="kv-drillsergeant-7626"
 ST_NAME="stdrillsergeant7626"

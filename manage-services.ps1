@@ -9,7 +9,6 @@ param (
 
 $resourceGroup = "drill-sergeant-rg"
 $funcAppPrimary = "func-drillsergeant-7626"
-$funcAppLeftover = "func-drillsergeant-7936"
 $webApp = "app-drillsergeant-tts-7626"
 
 function Get-ServiceStatus {
@@ -48,9 +47,6 @@ function Stop-Services {
     
     Write-Host "Stopping Primary Function App ($funcAppPrimary)..." -ForegroundColor Yellow
     az functionapp stop --name $funcAppPrimary --resource-group $resourceGroup
-    
-    Write-Host "Stopping Leftover Function App ($funcAppLeftover)..." -ForegroundColor Yellow
-    az functionapp stop --name $funcAppLeftover --resource-group $resourceGroup
     
     Write-Host "All apps stopped successfully!" -ForegroundColor Green
     Write-Host "NOTE: The Azure Container Registry (crdrillsergeant7626) is on the 'Basic' SKU and will continue to incur a small flat charge (~0.16 EUR/day) unless the registry or resource group is deleted." -ForegroundColor Red
