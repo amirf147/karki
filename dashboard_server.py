@@ -58,7 +58,8 @@ RESOURCE_LOG_ALIASES = {
 def run_az_cmd(args):
     """Run an Azure CLI command using az.cmd on Windows or az on Unix."""
     executable = "az.cmd" if sys.platform == "win32" else "az"
-    cmd = [executable] + args
+    cleaned_args = [a.replace('\r', ' ').replace('\n', ' ') if isinstance(a, str) else a for a in args]
+    cmd = [executable] + cleaned_args
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, check=True)
         return res.stdout
@@ -289,6 +290,23 @@ union isfuzzy=true
 """.strip()
 
     logs_raw = run_az_cmd(["monitor", "app-insights", "query", "--app", APP_INSIGHTS_ID, "--analytics-query", kql, "-o", "json"])
+    if not logs_raw:
+        fallback_kql = """
+union isfuzzy=true
+    (traces
+     | project timestamp, itemType='trace',
+               message, severityLevel, cloud_RoleName, ResourceId=''),
+    (requests
+     | project timestamp, itemType='request',
+               message=name, severityLevel=toint(0), cloud_RoleName, ResourceId=''),
+    (exceptions
+     | project timestamp, itemType='exception',
+               message=outerMessage, severityLevel=toint(3), cloud_RoleName, ResourceId='')
+| where timestamp > ago(24h)
+| order by timestamp desc
+| take 150
+""".strip()
+        logs_raw = run_az_cmd(["monitor", "app-insights", "query", "--app", APP_INSIGHTS_ID, "--analytics-query", fallback_kql, "-o", "json"])
     formatted_logs = []
 
     if logs_raw:
