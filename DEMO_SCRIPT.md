@@ -1,4 +1,4 @@
-# 🎬 Drill Sergeant Activity Tracker - 60-Second Video Demo Script & Production Guide
+# 🎬 Kärki - 60-Second Video Demo Script & Production Guide
 
 This document provides an **unfiltered, word-for-word, second-by-second video script**, visual direction guide, code cutaway references, and UI polish strategy for recording a high-impact 60-second video demo (for LinkedIn, YouTube, or CTO Portfolio).
 

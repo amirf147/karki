@@ -1,5 +1,5 @@
 # provision-azure.ps1
-# Run this script to provision the Azure resources for Drill Sergeant Activity Tracker
+# Run this script to provision the Azure resources for Kärki
 
 $location = "swedencentral"
 $resourceGroup = "drill-sergeant-rg"

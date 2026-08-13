@@ -1,6 +1,6 @@
 # Drill Sergeant Dashboard Architecture
 
-This document explains the architecture and mechanics of the local Python observability dashboard for the Drill Sergeant Activity Tracker.
+This document explains the architecture and mechanics of the local Python observability dashboard for the Kärki.
 
 ## 1. Telemetry Pipeline
 The local dashboard backend (`dashboard_server.py`) operates as a lightweight Python daemon that aggregates telemetry from Azure without requiring heavy Azure SDK dependencies.

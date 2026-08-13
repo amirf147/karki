@@ -1,6 +1,6 @@
-# 📚 Drill Sergeant Activity Tracker - Master System Wiki
+# 📚 Kärki - Master System Wiki
 
-Welcome to the **Drill Sergeant Activity Tracker Master Wiki**. This document is designed to take any developer, architect, or manager from **zero knowledge to complete, intricate mastery** of the system. 
+Welcome to the **Kärki Master Wiki**. This document is designed to take any developer, architect, or manager from **zero knowledge to complete, intricate mastery** of the system. 
 
 It is structured progressively: starting with simple mental models and high-level concepts, then diving deep into component architecture, class implementations, cloud infrastructure, audio transcoding, state persistence, unit economics, and operational runbooks.
 
@@ -26,8 +26,8 @@ It is structured progressively: starting with simple mental models and high-leve
 
 ## Part 1: The 10,000-Foot View (Mental Model & Concept)
 
-### What is the Drill Sergeant Activity Tracker?
-The **Drill Sergeant Activity Tracker** is an autonomous multi-agent assistant operating over Telegram. Designed as a high-performance .NET 10 Isolated Worker application deployed on Azure serverless infrastructure, it serves two main purposes:
+### What is the Kärki?
+The **Kärki** is an autonomous multi-agent assistant operating over Telegram. Designed as a high-performance .NET 10 Isolated Worker application deployed on Azure serverless infrastructure, it serves two main purposes:
 
 1. **Daily High-Intensity Accountability (Agent 1)**: Acting as an intense, military-style Drill Sergeant, it delivers motivational audio briefs, tracking your daily goals and enforcing discipline.
 2. **Autonomous Career Placement Engine (Agent 2 & 3)**: It autonomously scrapes remote technical job markets (Sense), analyzes hiring pain points, matches them against your candidate profile, and formulates 3-part CTO-level "Proof of Work" execution strategies (Plan).

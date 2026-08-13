@@ -1,7 +1,7 @@
 # Peer Review Handover & Architecture Evaluation: Scout Agent MVP (Agent 2)
 
 **Document Target**: Peer Review Agent / Technical Lead  
-**Project**: Drill Sergeant Activity Tracker  
+**Project**: Kärki  
 **Iteration Goal**: Agent 2 (The Scout) MVP Implementation & Live Deployment Verification
 
 ---

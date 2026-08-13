@@ -1,6 +1,6 @@
-# 🛡️ Drill Sergeant Activity Tracker (Serverless 3-Agent System)
+# 🛡️ Kärki (Serverless 3-Agent System)
 
-Welcome to the **Drill Sergeant Activity Tracker**—a production-grade, 100% serverless 3-Agent autonomous system built in C# .NET 10 on Azure App Services and Azure Functions.
+Welcome to the **Kärki**—a production-grade, 100% serverless 3-Agent autonomous system built in C# .NET 10 on Azure App Services and Azure Functions.
 
 It combines live RSS job-board market intelligence (Agent 2), candidate profile resume analysis and CTO strategy formulation (Agent 3), and aggressive vocal debriefing (Agent 1) delivered directly to Telegram via text and native OGG OPUS voice notes.
 

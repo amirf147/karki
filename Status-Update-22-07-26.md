@@ -1,4 +1,4 @@
-Listed directory Drill-Sergeant-Activity-Tracker
+Listed directory Kärki
 Viewed architectural_blueprint.md:1-140
 Viewed README.md:1-111
 Viewed SYSTEM_ARCHITECTURE.md:1-84
@@ -14,7 +14,7 @@ Viewed architecture_lessons_learned.md:1-97
 Ran command: `git status`
 Ran command: `git diff`
 
-Here is a comprehensive summary of the current state of the **Drill Sergeant Activity Tracker** application, summarizing what has been completed, the current architecture, and what remains to be done before moving forward.
+Here is a comprehensive summary of the current state of the **Kärki** application, summarizing what has been completed, the current architecture, and what remains to be done before moving forward.
 
 ---
 

@@ -1,6 +1,6 @@
-# Drill Sergeant Activity Tracker - Architectural Blueprint
+# Kärki - Architectural Blueprint
 
-This document provides a deep, single-source-of-truth architectural analysis of the **Drill Sergeant Activity Tracker** system, covering current production components, 3-Agent Triad interactions, data flows, and the upcoming **Autonomous Multi-Agent Knowledge Store & Event-Driven Handoff Expansion**.
+This document provides a deep, single-source-of-truth architectural analysis of the **Kärki** system, covering current production components, 3-Agent Triad interactions, data flows, and the upcoming **Autonomous Multi-Agent Knowledge Store & Event-Driven Handoff Expansion**.
 
 ---
 

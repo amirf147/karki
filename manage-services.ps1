@@ -1,5 +1,5 @@
 # manage-services.ps1
-# Script to easily start, stop, or check status of Drill Sergeant Activity Tracker Azure Services
+# Script to easily start, stop, or check status of Kärki Azure Services
 
 param (
     [Parameter(Mandatory=$true, Position=0)]

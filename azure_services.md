@@ -1,6 +1,6 @@
-# Drill Sergeant Activity Tracker - Azure Services & Billing Documentation
+# Kärki - Azure Services & Billing Documentation
 
-This document provides a comprehensive guide to the Azure architecture of the **Drill Sergeant Activity Tracker**, details the billing metrics (including how to avoid charges), and lists methods to manage the services manually or via automated scripts.
+This document provides a comprehensive guide to the Azure architecture of the **Kärki**, details the billing metrics (including how to avoid charges), and lists methods to manage the services manually or via automated scripts.
 
 ---
 

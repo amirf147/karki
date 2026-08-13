@@ -164,7 +164,7 @@ Three master configuration files govern the V2 development repository:
 You are an elite Principal Cloud Architect and C# .NET 10 Developer. I am building V2 of my "Azure Agent Activity Tracker." 
 
 ## Context
-I have a legacy V1 codebase in the directory `../Drill-Sergeant-Activity-Tracker/`. You may read those files ONLY to understand the business requirements, API contracts, and the general "Drill Sergeant" persona. 
+I have a legacy V1 codebase in the directory `../Kärki/`. You may read those files ONLY to understand the business requirements, API contracts, and the general "Drill Sergeant" persona. 
 **DO NOT copy the architecture of V1.** V1 is a synchronous monolith that violates cloud-native patterns. 
 
 ## The Goal
